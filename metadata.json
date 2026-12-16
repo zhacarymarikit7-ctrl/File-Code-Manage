@@ -1,0 +1,6 @@
+{
+  "name": "File Code Manager",
+  "description": "File Code Manager — a student workspace for academic files, coursework folders, and code editing with reliable drag-and-drop file importing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

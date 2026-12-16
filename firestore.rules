@@ -1,0 +1,230 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
+    }
+
+    function hasValidParentWorkspace(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidUserWorkspace(data) {
+      return data.keys().hasAll([
+          'ownerId', 'first_name', 'last_name', 'email', 'theme', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'first_name', 'middle_name', 'last_name', 'course', 'year',
+          'section', 'email', 'bio', 'school', 'coverAccent', 'theme',
+          'background', 'fontSize', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.first_name is string && data.first_name.size() >= 1 && data.first_name.size() <= 80
+        && data.last_name is string && data.last_name.size() <= 80
+        && (!('middle_name' in data) || (data.middle_name is string && data.middle_name.size() <= 80))
+        && (!('course' in data) || (data.course is string && data.course.size() <= 120))
+        && (!('year' in data) || (data.year is string && data.year.size() <= 40))
+        && (!('section' in data) || (data.section is string && data.section.size() <= 40))
+        && data.email is string && data.email.size() <= 160
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 500))
+        && (!('school' in data) || (data.school is string && data.school.size() <= 160))
+        && (!('coverAccent' in data) || (data.coverAccent is string && data.coverAccent in ['blue', 'amber', 'emerald', 'slate']))
+        && data.theme is string && data.theme in ['light', 'dark']
+        && (!('background' in data) || (data.background is string && data.background in ['', 'Subtle Dot Matrix']))
+        && (!('fontSize' in data) || (data.fontSize is number && data.fontSize >= 11 && data.fontSize <= 24))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceFile(data, fileId) {
+      return data.keys().hasAll([
+          'ownerId', 'fileId', 'file_name', 'file_type', 'language',
+          'subject', 'file_size', 'content', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'fileId', 'file_name', 'file_type', 'language', 'subject',
+          'file_size', 'mime_type', 'source_device', 'content', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.fileId)
+        && data.fileId == fileId
+        && data.file_name is string && data.file_name.size() >= 1 && data.file_name.size() <= 180
+        && data.file_type is string && data.file_type in ['code', 'web', 'pdf', 'docx', 'image', 'png', 'file']
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 40
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120
+        && data.file_size is number && data.file_size >= 0 && data.file_size <= 104857600
+        && (!('mime_type' in data) || (data.mime_type is string && data.mime_type.size() <= 120))
+        && (!('source_device' in data) || (data.source_device is string && data.source_device.size() <= 80))
+        && data.content is string && data.content.size() <= 650000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data, subjectId) {
+      return data.keys().hasAll([
+          'ownerId', 'subjectId', 'subject_code', 'subject_name', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'subjectId', 'subject_code', 'subject_name',
+          'semester', 'instructor', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.subjectId)
+        && data.subjectId == subjectId
+        && data.subject_code is string && data.subject_code.size() >= 1 && data.subject_code.size() <= 40
+        && data.subject_name is string && data.subject_name.size() >= 1 && data.subject_name.size() <= 120
+        && (!('semester' in data) || (data.semester is string && data.semester.size() <= 80))
+        && (!('instructor' in data) || (data.instructor is string && data.instructor.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFolder(data, folderId) {
+      return data.keys().hasAll(['ownerId', 'folderId', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'folderId', 'name', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.folderId)
+        && data.folderId == folderId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserWorkspace(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserWorkspace(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().first_name == existing().first_name
+        && incoming().last_name == existing().last_name
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'middle_name', 'course', 'year', 'section', 'email', 'bio',
+          'school', 'coverAccent', 'theme', 'background', 'fontSize', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+
+      match /files/{fileId} {
+        allow get: if isValidId(userId) && isValidId(fileId) && isVerifiedOwner(userId) && hasValidParentWorkspace(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(fileId)
+          && isVerifiedOwner(userId)
+          && isValidWorkspaceFile(incoming(), fileId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(fileId)
+          && isVerifiedOwner(userId)
+          && isValidWorkspaceFile(incoming(), fileId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().fileId == existing().fileId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'file_name', 'file_type', 'language', 'subject',
+            'file_size', 'mime_type', 'content', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(fileId) && isVerifiedOwner(userId) && hasValidParentWorkspace(userId);
+      }
+
+      match /subjects/{subjectId} {
+        allow get: if isValidId(userId) && isValidId(subjectId) && isVerifiedOwner(userId) && hasValidParentWorkspace(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(subjectId)
+          && isVerifiedOwner(userId)
+          && isValidSubject(incoming(), subjectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(subjectId)
+          && isVerifiedOwner(userId)
+          && isValidSubject(incoming(), subjectId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().subjectId == existing().subjectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'subject_code', 'subject_name', 'semester', 'instructor', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(subjectId) && isVerifiedOwner(userId) && hasValidParentWorkspace(userId);
+      }
+
+      match /folders/{folderId} {
+        allow get: if isValidId(userId) && isValidId(folderId) && isVerifiedOwner(userId) && hasValidParentWorkspace(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(folderId)
+          && isVerifiedOwner(userId)
+          && isValidFolder(incoming(), folderId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(userId);
+
+        allow update: if isValidId(userId)
+          && isValidId(folderId)
+          && isVerifiedOwner(userId)
+          && isValidFolder(incoming(), folderId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().folderId == existing().folderId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(folderId) && isVerifiedOwner(userId) && hasValidParentWorkspace(userId);
+      }
+    }
+  }
+}

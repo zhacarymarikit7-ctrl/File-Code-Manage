@@ -1,0 +1,246 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Private student workspace profile and appearance preferences owned by a verified Firebase user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the owning Firebase user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "first_name": {
+          "type": "string",
+          "description": "Immutable first name set on account creation.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "middle_name": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "last_name": {
+          "type": "string",
+          "description": "Immutable last name set on account creation.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "course": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "school": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "coverAccent": {
+          "type": "string",
+          "enum": ["blue", "amber", "emerald", "slate"],
+          "maxLength": 20
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"],
+          "maxLength": 10
+        },
+        "background": {
+          "type": "string",
+          "enum": ["", "Subtle Dot Matrix"],
+          "maxLength": 30
+        },
+        "fontSize": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "first_name", "last_name", "email", "theme", "createdAt", "updatedAt"]
+    },
+    "WorkspaceFileDoc": {
+      "title": "WorkspaceFileDoc",
+      "description": "A synced code, note, or document file inside a user's workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "file_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "file_type": {
+          "type": "string",
+          "enum": ["code", "web", "pdf", "docx", "image", "png", "file"],
+          "maxLength": 16
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "file_size": {
+          "type": "number"
+        },
+        "mime_type": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "source_device": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 650000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "fileId", "file_name", "file_type", "language", "subject", "file_size", "content", "createdAt", "updatedAt"]
+    },
+    "SubjectDoc": {
+      "title": "SubjectDoc",
+      "description": "A coursework subject folder belonging to a user's workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subject_code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "subject_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "semester": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "instructor": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "subjectId", "subject_code", "subject_name", "createdAt", "updatedAt"]
+    },
+    "FolderDoc": {
+      "title": "FolderDoc",
+      "description": "A custom folder inside a user's workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "folderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "folderId", "name", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Owner-only student workspace profile and preferences."
+    },
+    "/users/{userId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/WorkspaceFileDoc" },
+      "description": "Synced files owned by the user."
+    },
+    "/users/{userId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/SubjectDoc" },
+      "description": "Course subjects owned by the user."
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/FolderDoc" },
+      "description": "Custom folders owned by the user."
+    }
+  }
+}

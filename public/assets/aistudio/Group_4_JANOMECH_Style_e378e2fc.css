@@ -1,0 +1,121 @@
+
+body {
+  font-family: Arial, sans-serif;
+  background-color: #f4f4f4;
+  color: #222222;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 40px 20px;
+  line-height: 1.6;
+}
+
+
+h1 {
+  background-color: #1a1a1a;
+  color: #ffffff;
+  text-align: center;
+  padding: 24px;
+  font-size: 2.2rem;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+.tagline-box {
+  text-align: center;
+  font-style: italic;
+  color: #555555;
+  background-color: #e9ecef;
+  padding: 12px;
+  border-radius: 6px;
+  margin-bottom: 30px;
+  border-left: 4px solid #1a1a1a;
+}
+
+section {
+  background-color: #ffffff;
+  border: 1px solid #dcdcdc;
+  border-radius: 8px;
+  padding: 25px;
+  margin-bottom: 25px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.02);
+}
+
+h2 {
+  background-color: #e2e8f0;
+  color: #1a1a1a;
+  text-align: center;
+  padding: 14px;
+  font-size: 1.35rem;
+  border-radius: 6px;
+  margin-top: 0;
+  margin-bottom: 15px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+h3 {
+  font-size: 1.05rem;
+  color: #333333;
+  margin-bottom: 10px;
+  font-weight: bold;
+}
+
+p {
+  margin-bottom: 15px;
+  color: #444444;
+}
+
+/* Class selector for lists */
+.reminder-list {
+  list-style-type: square;
+  padding-left: 25px;
+  margin-bottom: 15px;
+}
+
+.reminder-list li {
+  margin-bottom: 8px;
+  color: #333333;
+  font-size: 0.95rem;
+}
+
+/* Image styling */
+img {
+  display: block;
+  max-width: 100%;
+  width: 500px;
+  height: auto;
+  max-height: 600px;
+  object-fit: cover;
+  border-radius: 6px;
+  margin: 20px auto;
+  border: 1px solid #ccc;
+  padding: 4px;
+  background-color: #ffffff;
+}
+
+/* Link styling */
+a {
+  display: inline-block;
+  color: #1a1a1a;
+  font-weight: bold;
+  text-decoration: none;
+  border-bottom: 2px solid #1a1a1a;
+  padding-bottom: 2px;
+  margin-top: 10px;
+}
+
+a:hover {
+  opacity: 0.6;
+}
+
+/* Footer styling */
+footer {
+  text-align: center;
+  font-size: 0.85rem;
+  color: #666666;
+  border-top: 1px solid #dcdcdc;
+  padding-top: 20px;
+  margin-top: 30px;
+}

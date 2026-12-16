@@ -1,0 +1,2785 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import JSZip from 'jszip';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import {
+  Award,
+  BookOpen,
+  Check,
+  ChevronRight,
+  Code2,
+  FolderOpen,
+  FolderPlus,
+  Menu,
+  Plus,
+  Radio,
+  Search,
+  Settings as SettingsIcon,
+  ShieldCheck,
+  Upload,
+  User,
+  X,
+} from 'lucide-react';
+import { auth, testConnection } from './firebase';
+import { CodeStudioView } from './components/CodeStudioView';
+import { FileDropZone } from './components/FileDropZone';
+import { BrandMark, FileIconBadge } from './components/FileIconBadge';
+import { FilesView } from './components/FilesView';
+import { ModalLayer } from './components/ModalLayer';
+import { MotivationQuoteCard } from './components/MotivationQuoteCard';
+import { OfflineIndicator, PWAInstallButton } from './components/PWABanner';
+import { SelectionActionBar } from './components/SelectionActionBar';
+import { SettingsView } from './components/SettingsView';
+import { SubjectsView } from './components/SubjectsView';
+import { useWorkspaceSocket } from './hooks/useWorkspaceSocket';
+import {
+  deleteFileFromCloud,
+  deleteFolderFromCloud,
+  deleteSubjectFromCloud,
+  loadOrSeedCloudWorkspace,
+  signInWithGoogleCloud,
+  signOutGoogleCloud,
+  syncFileToCloud,
+  syncFolderToCloud,
+  syncSubjectToCloud,
+  syncUserProfileToCloud,
+} from './utils/cloudSync';
+import {
+  extractDroppedFiles,
+  fetchFileBlob,
+  fileType,
+  fmtSize,
+  hasDraggedFiles,
+  isDroppedLink,
+  isEditableTextFile,
+  languageFor,
+  MAX_WORKSPACE_BYTES,
+  readUploadContent,
+} from './utils/fileHelpers';
+import { isHtmlWebFile } from './utils/it111Portals';
+import {
+  clearLocalWorkspaceKeys,
+  DEFAULT_WORKSPACE,
+  deleteWorkspaceFromDb,
+  getLocalAccount,
+  loadLegacyWorkspace,
+  openWorkspaceDb,
+  passwordDigest,
+  persistToLocalStorage,
+  readWorkspaceFromDb,
+  REMOVABLE_BUILT_IN_IDS,
+  writeWorkspaceToDb,
+} from './utils/storage';
+import {
+  isSafePdfUrl,
+  repairCorruptedLocalStorage,
+  sanitizeWorkspaceData,
+} from './utils/workspaceRecovery';
+import type {
+  ActivityEntry,
+  CustomFolder,
+  DeviceConnection,
+  ModalState,
+  Section,
+  SettingsTab,
+  Subject,
+  UserProfile,
+  WorkspaceData,
+  WorkspaceFile,
+} from './types/workspace';
+
+export default function App() {
+  const [workspace, setWorkspace] = useState<WorkspaceData>(DEFAULT_WORKSPACE);
+  const [section, setSection] = useState<Section>('Dashboard');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('account');
+  const [openFolder, setOpenFolder] = useState<string | null>(null);
+  const [openSubject, setOpenSubject] = useState<string | null>(null);
+  const [activeFileId, setActiveFileId] = useState<number | null>(1);
+  const [editorText, setEditorText] = useState<string>(DEFAULT_WORKSPACE.files[0]?.content || '');
+  const [runOutput, setRunOutput] = useState<string>('');
+  const [search, setSearch] = useState<string>('');
+  const [searchFocused, setSearchFocused] = useState<boolean>(false);
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [modal, setModal] = useState<ModalState>(null);
+  const [selectedFileIds, setSelectedFileIds] = useState<number[]>([]);
+  const [selectionOpen, setSelectionOpen] = useState<boolean>(false);
+  const [toastMsg, setToastMsg] = useState<string>('');
+  const [dbReady, setDbReady] = useState<boolean>(false);
+  const [dbError, setDbError] = useState<string>('');
+  const [persistentStorage, setPersistentStorage] = useState<boolean>(false);
+  const [isWindowDragging, setIsWindowDragging] = useState<boolean>(false);
+  const [cloudUser, setCloudUser] = useState<FirebaseUser | null>(null);
+  const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
+
+  const dbRef = useRef<IDBDatabase | null>(null);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const toastTimerRef = useRef<number | null>(null);
+  const windowDragDepthRef = useRef<number>(0);
+  const pendingSensitiveRef = useRef<(() => void | Promise<void>) | null>(null);
+  const secretUnlockedUntilRef = useRef<number>(0);
+  const cloudUserRef = useRef<FirebaseUser | null>(null);
+  const syncedUidRef = useRef<string | null>(null);
+  const workspaceRef = useRef<WorkspaceData>(workspace);
+  workspaceRef.current = workspace;
+
+  const selectionMode = selectionOpen || selectedFileIds.length > 0;
+
+  const clearSelection = useCallback(() => {
+    setSelectedFileIds([]);
+    setSelectionOpen(false);
+  }, []);
+
+  const handleStartSelectMode = useCallback(() => {
+    setSelectedFileIds([]);
+    setSelectionOpen(true);
+  }, []);
+
+  const handleStartSelectFile = useCallback((id: number) => {
+    setSelectedFileIds([id]);
+    setSelectionOpen(false);
+  }, []);
+
+  const handleToggleSelectFile = useCallback((id: number) => {
+    setSelectedFileIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }, []);
+
+  useEffect(() => {
+    clearSelection();
+  }, [section, openFolder, openSubject, settingsTab, clearSelection]);
+
+  useEffect(() => {
+    setSelectedFileIds((prev) => {
+      if (prev.length === 0) return prev;
+      const existing = new Set(workspace.files.map((f) => f.id));
+      const next = prev.filter((id) => existing.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [workspace.files]);
+
+  useEffect(() => {
+    if (!selectionMode || modal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        clearSelection();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectionMode, modal, clearSelection]);
+
+  const selectedFileIdSet = selectionMode ? new Set(selectedFileIds) : null;
+  const selectedFiles = selectedFileIdSet
+    ? workspace.files.filter((f) => selectedFileIdSet.has(f.id))
+    : [];
+  const selectedLockedCount = selectedFiles.filter((f) => f.isBuiltIn).length;
+  const selectedDeletableCount = selectedFiles.length - selectedLockedCount;
+
+  const visibleSelectableIds = (() => {
+    if (!selectionMode) return [] as number[];
+    if (section === 'Files' && openFolder !== null) {
+      const q = search.trim().toLowerCase();
+      return workspace.files
+        .filter((f) => (f.subject || 'Personal workspace') === openFolder)
+        .filter(
+          (f) =>
+            !q ||
+            `${f.file_name} ${f.language || ''} ${
+              f.content && !f.content.startsWith('data:') ? f.content.slice(0, 4000) : ''
+            }`
+              .toLowerCase()
+              .includes(q)
+        )
+        .map((f) => f.id);
+    }
+    if (section === 'Subjects' && openSubject !== null) {
+      return workspace.files
+        .filter((f) => f.subject === openSubject)
+        .map((f) => f.id);
+    }
+    return [] as number[];
+  })();
+
+  const allVisibleSelected =
+    visibleSelectableIds.length > 0 &&
+    Boolean(selectedFileIdSet) &&
+    visibleSelectableIds.every((id) => selectedFileIdSet!.has(id));
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg('');
+    }, 3000);
+  }, []);
+
+  const persistWorkspace = useCallback((nextData: WorkspaceData): Promise<void> => {
+    persistToLocalStorage(nextData);
+    const db = dbRef.current;
+    if (!db) return Promise.resolve();
+    const nextWrite = saveQueueRef.current
+      .catch(() => undefined)
+      .then(() => writeWorkspaceToDb(db, nextData));
+    saveQueueRef.current = nextWrite;
+    nextWrite.catch((err) => {
+      setDbError(err instanceof Error ? err.message : 'Database save failed');
+    });
+    return nextWrite;
+  }, []);
+
+  const updateWorkspace = useCallback(
+    (updater: (prev: WorkspaceData) => WorkspaceData): WorkspaceData => {
+      let computed = DEFAULT_WORKSPACE;
+      setWorkspace((prev) => {
+        computed = updater(prev);
+        persistWorkspace(computed);
+        return computed;
+      });
+      return computed;
+    },
+    [persistWorkspace]
+  );
+
+  const displayUserName =
+    [workspace.user.first_name, workspace.user.last_name].filter(Boolean).join(' ').trim() ||
+    'Student';
+
+  const handleRemoteActivity = useCallback(
+    (entry: {
+      action_type: string;
+      file_name: string;
+      details: string;
+      timestamp: string;
+      actor: string;
+    }) => {
+      setWorkspace((prev) => {
+        const next: WorkspaceData = {
+          ...prev,
+          activity: [
+            {
+              action_type: entry.action_type,
+              file_name: entry.file_name,
+              details: `${entry.actor}: ${entry.details || 'synced update'}`,
+              timestamp: entry.timestamp,
+            },
+            ...prev.activity,
+          ].slice(0, 30),
+        };
+        persistWorkspace(next);
+        return next;
+      });
+    },
+    [persistWorkspace]
+  );
+
+  const { wsConnected, onlineCount, publishActivity } = useWorkspaceSocket({
+    userName: displayUserName,
+    section,
+    onRemoteActivity: handleRemoteActivity,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const repairedLocalKeys = repairCorruptedLocalStorage();
+      const legacy = loadLegacyWorkspace();
+      try {
+        const db = await openWorkspaceDb();
+        if (cancelled) return;
+        dbRef.current = db;
+        const stored = await readWorkspaceFromDb(db);
+        const candidate = {
+          ...DEFAULT_WORKSPACE,
+          ...legacy,
+          ...(stored && typeof stored === 'object' ? stored : {}),
+        };
+        const { data: merged, repaired } = sanitizeWorkspaceData(candidate);
+        setWorkspace(merged);
+        setDbReady(true);
+        if (merged.files.length > 0) {
+          const firstEditable = merged.files.find((f) => isEditableTextFile(f));
+          if (firstEditable) {
+            setActiveFileId(firstEditable.id);
+            setEditorText(firstEditable.content || '');
+          } else {
+            setActiveFileId(null);
+            setEditorText('');
+          }
+        }
+        if (!stored || repaired || repairedLocalKeys > 0) {
+          await writeWorkspaceToDb(db, merged);
+          persistToLocalStorage(merged);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setDbError(err instanceof Error ? err.message : 'Local database is unavailable');
+        const { data: fallbackWorkspace } = sanitizeWorkspaceData(legacy);
+        setWorkspace(fallbackWorkspace);
+      }
+
+      try {
+        if (navigator.storage?.persisted) {
+          const persisted = await navigator.storage.persisted();
+          if (!cancelled) setPersistentStorage(persisted);
+        }
+      } catch {
+        // Ignore browser storage query errors.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', workspace.theme === 'dark');
+  }, [workspace.theme]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      cloudUserRef.current = fbUser;
+      setCloudUser(fbUser);
+      if (fbUser) {
+        void testConnection();
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!cloudUser || !dbReady || syncedUidRef.current === cloudUser.uid) return;
+    syncedUidRef.current = cloudUser.uid;
+    let cancelled = false;
+    setCloudSyncing(true);
+    loadOrSeedCloudWorkspace(cloudUser, workspaceRef.current)
+      .then((cloudData) => {
+        if (cancelled) return;
+        setWorkspace((prev) => {
+          const deletedIds = Array.isArray(prev.deletedBuiltInIds) ? prev.deletedBuiltInIds : [];
+          const { data: merged } = sanitizeWorkspaceData({
+            ...prev,
+            ...cloudData,
+            deletedBuiltInIds: deletedIds,
+            user: { ...prev.user, ...(cloudData.user || {}) },
+            files: cloudData.files ?? prev.files,
+            subjects: cloudData.subjects ?? prev.subjects,
+            folders: cloudData.folders ?? prev.folders,
+          });
+          persistWorkspace(merged);
+          return merged;
+        });
+        setCloudSyncing(false);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCloudSyncing(false);
+          showToast('Cloud sync offline — using local workspace cache.');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cloudUser, dbReady, persistWorkspace, showToast]);
+
+  const handleGoogleSignIn = useCallback(async (): Promise<string | null> => {
+    try {
+      setCloudSyncing(true);
+      const user = await signInWithGoogleCloud();
+      cloudUserRef.current = user;
+      setCloudUser(user);
+      showToast(`Signed in as ${user.email || user.displayName || 'Google user'}`);
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
+      if (msg.includes('popup-closed-by-user')) {
+        return 'Google sign-in popup was closed before finishing.';
+      }
+      return msg;
+    } finally {
+      setCloudSyncing(false);
+    }
+  }, [showToast]);
+
+  const handleDisconnectGoogleCloud = useCallback(async () => {
+    try {
+      await signOutGoogleCloud();
+      syncedUidRef.current = null;
+      cloudUserRef.current = null;
+      setCloudUser(null);
+      showToast('Disconnected Google Cloud Sync (local files kept)');
+    } catch {
+      showToast('Could not disconnect Google Cloud Sync');
+    }
+  }, [showToast]);
+
+  const usedBytes = workspace.files.reduce((sum, f) => sum + (Number(f.file_size) || 0), 0);
+
+  const handleUploadFiles = useCallback(
+    async (incomingFiles: File[], destination = '') => {
+      if (!incomingFiles.length) {
+        showToast('No file was selected. Choose or drop a file and try again.');
+        return;
+      }
+
+      const targetDestination =
+        destination ||
+        (section === 'Subjects' && openSubject
+          ? openSubject
+          : section === 'Files' && openFolder
+          ? openFolder
+          : 'Personal workspace');
+
+      const imported: WorkspaceFile[] = [];
+      const failed: string[] = [];
+      let runningBytes = workspace.files.reduce(
+        (sum, f) => sum + (Number(f.file_size) || 0),
+        0
+      );
+
+      for (const file of incomingFiles) {
+        if (runningBytes + file.size > MAX_WORKSPACE_BYTES) {
+          failed.push(`${file.name} (100 MB workspace limit)`);
+          continue;
+        }
+        try {
+          const type = file.type.startsWith('image/') ? 'image' : fileType(file.name);
+          const content = await readUploadContent(file);
+          const now = new Date().toISOString();
+          const record: WorkspaceFile = {
+            id: Date.now() + Math.floor(Math.random() * 1000000),
+            file_name: file.name,
+            file_type: type,
+            language: languageFor(file.name),
+            subject: targetDestination,
+            file_size: file.size,
+            mime_type: file.type || 'application/octet-stream',
+            source_device: 'This device',
+            content,
+            created_at: now,
+            updated_at: now,
+          };
+          imported.push(record);
+          runningBytes += file.size;
+        } catch {
+          failed.push(file.name);
+        }
+      }
+
+      if (!imported.length) {
+        showToast(
+          failed.length
+            ? `Could not add ${failed.join(', ')}`
+            : 'No files were added. Try dropping them again.'
+        );
+        return;
+      }
+
+      const nowEntries: ActivityEntry[] = imported.map((rec) => ({
+        action_type: 'uploaded',
+        file_name: rec.file_name,
+        details: `Saved to ${targetDestination}`,
+        timestamp: rec.created_at || new Date().toISOString(),
+      }));
+
+      updateWorkspace((prev) => ({
+        ...prev,
+        files: [...imported, ...prev.files],
+        activity: [...nowEntries, ...prev.activity].slice(0, 30),
+      }));
+
+      if (cloudUserRef.current) {
+        const uid = cloudUserRef.current.uid;
+        imported.forEach((rec) => {
+          void syncFileToCloud(uid, rec).catch(() => undefined);
+        });
+      }
+
+      publishActivity({
+        action_type: 'uploaded',
+        file_name: imported[0].file_name,
+        details: `Added ${imported.length} ${imported.length === 1 ? 'file' : 'files'} to ${targetDestination}`,
+      });
+
+      const isSubject = workspace.subjects.some(
+        (s) => s.subject_name === targetDestination
+      );
+      if (isSubject) {
+        setSection('Subjects');
+        setOpenSubject(targetDestination);
+        setOpenFolder(null);
+      } else {
+        setSection('Files');
+        setOpenFolder(targetDestination);
+        setOpenSubject(null);
+      }
+
+      showToast(
+        `${imported.length} ${imported.length === 1 ? 'file' : 'files'} saved in “${targetDestination}”${
+          failed.length ? ` · ${failed.length} skipped` : ''
+        }`
+      );
+    },
+    [openFolder, openSubject, publishActivity, section, showToast, updateWorkspace, workspace.files, workspace.subjects]
+  );
+
+  // Global window drag-and-drop safety + fallback drop handler
+  useEffect(() => {
+    const onWindowDragEnter = (e: DragEvent) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      windowDragDepthRef.current += 1;
+      setIsWindowDragging(true);
+    };
+
+    const onWindowDragOver = (e: DragEvent) => {
+      const transfer = e.dataTransfer;
+      if (!transfer) return;
+      if (hasDraggedFiles(transfer)) {
+        e.preventDefault();
+        transfer.dropEffect = 'copy';
+        if (!isWindowDragging) setIsWindowDragging(true);
+        return;
+      }
+      if (isDroppedLink(transfer)) {
+        e.preventDefault();
+        transfer.dropEffect = 'none';
+      }
+    };
+
+    const onWindowDragLeave = (e: DragEvent) => {
+      if (windowDragDepthRef.current === 0) return;
+      if (e.relatedTarget === null || (e.clientX === 0 && e.clientY === 0)) {
+        windowDragDepthRef.current = 0;
+        setIsWindowDragging(false);
+        return;
+      }
+      windowDragDepthRef.current = Math.max(0, windowDragDepthRef.current - 1);
+      if (windowDragDepthRef.current === 0) {
+        setIsWindowDragging(false);
+      }
+    };
+
+    const onWindowDrop = (e: DragEvent) => {
+      windowDragDepthRef.current = 0;
+      setIsWindowDragging(false);
+      const transfer = e.dataTransfer;
+      if (!transfer) return;
+
+      const dropped = extractDroppedFiles(transfer);
+      if (dropped.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rawTarget = e.target as Node | null;
+        const el =
+          rawTarget instanceof Element ? rawTarget : rawTarget?.parentElement || null;
+        const folderAttr = el
+          ?.closest('[data-upload-folder]')
+          ?.getAttribute('data-upload-folder');
+        setModal(null);
+        void handleUploadFiles(dropped, folderAttr || '');
+        return;
+      }
+
+      if (isDroppedLink(transfer)) {
+        e.preventDefault();
+        e.stopPropagation();
+        showToast('Link drop blocked so your workspace stays open.');
+      }
+    };
+
+    window.addEventListener('dragenter', onWindowDragEnter, true);
+    window.addEventListener('dragover', onWindowDragOver, true);
+    window.addEventListener('dragleave', onWindowDragLeave, true);
+    window.addEventListener('drop', onWindowDrop, false);
+
+    return () => {
+      window.removeEventListener('dragenter', onWindowDragEnter, true);
+      window.removeEventListener('dragover', onWindowDragOver, true);
+      window.removeEventListener('dragleave', onWindowDragLeave, true);
+      window.removeEventListener('drop', onWindowDrop, false);
+    };
+  }, [handleUploadFiles, isWindowDragging, showToast]);
+
+  const requestSensitiveAction = (
+    actionLabel: string,
+    action: () => void | Promise<void>
+  ) => {
+    const account = getLocalAccount();
+    if (!account) {
+      void action();
+      return;
+    }
+    pendingSensitiveRef.current = action;
+    setModal({ type: 'verify-sensitive', actionLabel });
+  };
+
+  const handleVerifySensitive = async (password: string): Promise<string | null> => {
+    const account = getLocalAccount();
+    if (!account) return null;
+    try {
+      const digest = await passwordDigest(password, account.salt);
+      if (digest !== account.digest) {
+        return 'Password not accepted.';
+      }
+      const action = pendingSensitiveRef.current;
+      pendingSensitiveRef.current = null;
+      setModal(null);
+      if (action) await action();
+      return null;
+    } catch {
+      return 'Could not verify password in this browser.';
+    }
+  };
+
+  const navigate = (dest: Section) => {
+    setSection(dest);
+    setMenuOpen(false);
+    setSearchFocused(false);
+  };
+
+  const handleOpenFolder = (folderName: string | null) => {
+    if (folderName === 'Secret folder' && Date.now() > secretUnlockedUntilRef.current) {
+      requestSensitiveAction('open your Secret folder', () => {
+        secretUnlockedUntilRef.current = Date.now() + 60000;
+        setSection('Files');
+        setOpenFolder('Secret folder');
+      });
+      return;
+    }
+    setOpenFolder(folderName);
+  };
+
+  const handleOpenInCodeStudio = (id: number) => {
+    const f = workspace.files.find((x) => x.id === id);
+    if (!f) return;
+    if (f.subject === 'Secret folder' && Date.now() > secretUnlockedUntilRef.current) {
+      requestSensitiveAction('open a file in the Secret folder', () => {
+        secretUnlockedUntilRef.current = Date.now() + 60000;
+        handleOpenInCodeStudio(id);
+      });
+      return;
+    }
+    setModal(null);
+    setActiveFileId(f.id);
+    setEditorText(f.content || '');
+    setSection('Code Studio');
+  };
+
+  const handleOpenFile = (id: number) => {
+    const f = workspace.files.find((x) => x.id === id);
+    if (!f) return;
+    if (f.subject === 'Secret folder' && Date.now() > secretUnlockedUntilRef.current) {
+      requestSensitiveAction('open a file in the Secret folder', () => {
+        secretUnlockedUntilRef.current = Date.now() + 60000;
+        handleOpenFile(id);
+      });
+      return;
+    }
+    setModal(null);
+    if (isHtmlWebFile(f)) {
+      setModal({ type: 'web-studio', id: f.id });
+    } else if (f.file_type === 'code' || f.file_type === 'web') {
+      setActiveFileId(f.id);
+      setEditorText(f.content || '');
+      setSection('Code Studio');
+    } else if (
+      f.file_type === 'image' ||
+      f.file_type === 'png' ||
+      f.mime_type?.startsWith('image/')
+    ) {
+      setModal({ type: 'image', id: f.id });
+    } else if (f.file_type === 'pdf') {
+      setModal({ type: 'review-studio', id: f.id });
+    } else if (f.file_type === 'docx') {
+      setModal({ type: 'review-studio', id: f.id });
+    } else {
+      setModal({ type: 'review-studio', id: f.id });
+    }
+  };
+
+  const handleCreateFolder = (rawName: string) => {
+    const name = rawName.trim();
+    if (!name) {
+      showToast('Enter a folder name');
+      return;
+    }
+    const existingNames = [
+      'Personal workspace',
+      'Done projects',
+      'Secret folder',
+      ...workspace.subjects.map((s) => s.subject_name),
+      ...workspace.folders.map((f) => f.name),
+    ];
+    if (existingNames.some((n) => n.toLowerCase() === name.toLowerCase())) {
+      showToast('A folder with that name already exists');
+      return;
+    }
+    const nextFolder: CustomFolder = { id: Date.now(), name };
+    updateWorkspace((prev) => ({
+      ...prev,
+      folders: [...prev.folders, nextFolder],
+      activity: [
+        {
+          action_type: 'created',
+          file_name: name,
+          details: 'Folder created',
+          timestamp: new Date().toISOString(),
+        },
+        ...prev.activity,
+      ].slice(0, 30),
+    }));
+    if (cloudUserRef.current) {
+      void syncFolderToCloud(cloudUserRef.current.uid, nextFolder).catch(() => undefined);
+    }
+    publishActivity({
+      action_type: 'created',
+      file_name: name,
+      details: 'Created folder',
+    });
+    setModal(null);
+    showToast('Folder created');
+  };
+
+  const handleRenameFolder = (id: number, rawName: string) => {
+    const nextName = rawName.trim();
+    const target = workspace.folders.find((f) => f.id === id);
+    if (!target) return;
+    if (!nextName) {
+      showToast('Enter a folder name');
+      return;
+    }
+    const existingNames = [
+      'Personal workspace',
+      'Done projects',
+      'Secret folder',
+      ...workspace.subjects.map((s) => s.subject_name),
+      ...workspace.folders.filter((f) => f.id !== id).map((f) => f.name),
+    ];
+    if (existingNames.some((n) => n.toLowerCase() === nextName.toLowerCase())) {
+      showToast('A folder with that name already exists');
+      return;
+    }
+    const updatedFiles = workspace.files.filter((f) => f.subject === target.name);
+    updateWorkspace((prev) => ({
+      ...prev,
+      folders: prev.folders.map((f) => (f.id === id ? { ...f, name: nextName } : f)),
+      files: prev.files.map((f) =>
+        f.subject === target.name ? { ...f, subject: nextName, updated_at: new Date().toISOString() } : f
+      ),
+      activity: [
+        {
+          action_type: 'edited',
+          file_name: nextName,
+          details: `Renamed folder from ${target.name}`,
+          timestamp: new Date().toISOString(),
+        },
+        ...prev.activity,
+      ].slice(0, 30),
+    }));
+    if (openFolder === target.name) {
+      setOpenFolder(nextName);
+    }
+    if (cloudUserRef.current) {
+      const uid = cloudUserRef.current.uid;
+      void syncFolderToCloud(uid, { id, name: nextName }).catch(() => undefined);
+      updatedFiles.forEach((f) => {
+        void syncFileToCloud(uid, { ...f, subject: nextName }).catch(() => undefined);
+      });
+    }
+    setModal(null);
+    showToast('Folder renamed');
+  };
+
+  const handleDeleteFolder = (id: number) => {
+    const target = workspace.folders.find((f) => f.id === id);
+    if (!target) return;
+    setModal({
+      type: 'confirm',
+      title: `Delete folder "${target.name}"?`,
+      message: 'Files inside this folder will be kept and moved to Personal workspace.',
+      confirmLabel: 'Delete folder',
+      onConfirm: () => {
+        const affectedFiles = workspace.files.filter((f) => f.subject === target.name);
+        const now = new Date().toISOString();
+        updateWorkspace((prev) => ({
+          ...prev,
+          folders: prev.folders.filter((f) => f.id !== id),
+          files: prev.files.map((f) =>
+            f.subject === target.name ? { ...f, subject: 'Personal workspace', updated_at: now } : f
+          ),
+          activity: [
+            {
+              action_type: 'deleted',
+              file_name: target.name,
+              details: 'Folder removed',
+              timestamp: now,
+            },
+            ...prev.activity,
+          ].slice(0, 30),
+        }));
+        if (openFolder === target.name) {
+          setOpenFolder(null);
+        }
+        if (cloudUserRef.current) {
+          const uid = cloudUserRef.current.uid;
+          void deleteFolderFromCloud(uid, id).catch(() => undefined);
+          affectedFiles.forEach((f) => {
+            void syncFileToCloud(uid, { ...f, subject: 'Personal workspace', updated_at: now }).catch(
+              () => undefined
+            );
+          });
+        }
+        setModal(null);
+        showToast('Folder deleted');
+      },
+    });
+  };
+
+  const handleDownloadFolderZip = async (folderName: string) => {
+    const runExport = async () => {
+      const items = workspace.files.filter(
+        (f) => (f.subject || 'Personal workspace') === folderName
+      );
+      if (!items.length) {
+        showToast(`"${folderName}" has no files to export`);
+        return;
+      }
+      const zip = new JSZip();
+      for (const f of items) {
+        const blob = await fetchFileBlob(f);
+        zip.file(f.file_name, blob);
+      }
+      const archiveBlob = await zip.generateAsync({ type: 'blob' });
+      const safeName = folderName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(archiveBlob);
+      a.download = `${safeName || 'folder'}.zip`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      showToast(`Downloaded ${items.length} ${items.length === 1 ? 'file' : 'files'} as ZIP`);
+    };
+
+    if (folderName === 'Secret folder' && Date.now() > secretUnlockedUntilRef.current) {
+      requestSensitiveAction('export the Secret folder as a ZIP archive', () => {
+        secretUnlockedUntilRef.current = Date.now() + 60000;
+        void runExport();
+      });
+      return;
+    }
+    await runExport();
+  };
+
+  const handleMoveFile = (id: number, destination: string) => {
+    const f = workspaceRef.current.files.find((x) => x.id === id);
+    if (!f) return;
+    const currentFolder = f.subject || 'Personal workspace';
+    if (currentFolder === destination) {
+      setModal(null);
+      showToast(`Already in "${destination}"`);
+      return;
+    }
+    const executeMove = () => {
+      const now = new Date().toISOString();
+      if (f.isBuiltIn) {
+        const copied: WorkspaceFile = {
+          ...f,
+          id: Date.now() + Math.floor(Math.random() * 1000),
+          subject: destination,
+          isBuiltIn: false,
+          source_device: 'Workspace copy',
+          created_at: now,
+          updated_at: now,
+        };
+        updateWorkspace((prev) => ({
+          ...prev,
+          files: [copied, ...prev.files],
+          activity: [
+            {
+              action_type: 'copied',
+              file_name: copied.file_name,
+              details: `Copied to ${destination}`,
+              timestamp: now,
+            },
+            ...prev.activity,
+          ].slice(0, 30),
+        }));
+        if (cloudUserRef.current) {
+          void syncFileToCloud(cloudUserRef.current.uid, copied).catch(() => undefined);
+        }
+        setModal(null);
+        showToast(`Copied to "${destination}" (original kept in ${currentFolder})`);
+        return;
+      }
+
+      updateWorkspace((prev) => ({
+        ...prev,
+        files: prev.files.map((item) =>
+          item.id === id ? { ...item, subject: destination, updated_at: now } : item
+        ),
+        activity: [
+          {
+            action_type: 'edited',
+            file_name: f.file_name,
+            details: `Moved to ${destination}`,
+            timestamp: now,
+          },
+          ...prev.activity,
+        ].slice(0, 30),
+      }));
+      if (cloudUserRef.current) {
+        void syncFileToCloud(cloudUserRef.current.uid, {
+          ...f,
+          subject: destination,
+          updated_at: now,
+        }).catch(() => undefined);
+      }
+      setModal(null);
+      showToast(`Transferred to "${destination}"`);
+    };
+
+    if (destination === 'Secret folder' && Date.now() > secretUnlockedUntilRef.current) {
+      requestSensitiveAction('transfer a file into the Secret folder', () => {
+        secretUnlockedUntilRef.current = Date.now() + 60000;
+        executeMove();
+      });
+      return;
+    }
+    executeMove();
+  };
+
+  const handleBatchMoveFiles = (ids: number[], destination: string) => {
+    const idSet = new Set(ids);
+    const initialTargets = workspaceRef.current.files.filter((x) => idSet.has(x.id));
+    if (!initialTargets.length) {
+      setModal(null);
+      clearSelection();
+      return;
+    }
+    const initialMovable = initialTargets.filter(
+      (f) => (f.subject || 'Personal workspace') !== destination
+    );
+    if (!initialMovable.length) {
+      setModal(null);
+      clearSelection();
+      showToast(
+        initialTargets.length === 1
+          ? `Already in "${destination}"`
+          : `Selected files are already in "${destination}"`
+      );
+      return;
+    }
+
+    const executeBatchMove = () => {
+      const currentFiles = workspaceRef.current.files;
+      const targets = currentFiles.filter(
+        (f) => idSet.has(f.id) && (f.subject || 'Personal workspace') !== destination
+      );
+      if (!targets.length) {
+        setModal(null);
+        clearSelection();
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const existingIds = new Set(currentFiles.map((f) => f.id));
+      const baseId = Date.now();
+      const copiedFiles: WorkspaceFile[] = [];
+      const movedIds = new Set<number>();
+      const movedFiles: WorkspaceFile[] = [];
+
+      targets.forEach((f, idx) => {
+        if (f.isBuiltIn) {
+          let nextId = baseId + idx * 17 + Math.floor(Math.random() * 16);
+          while (existingIds.has(nextId)) nextId += 1;
+          existingIds.add(nextId);
+          copiedFiles.push({
+            ...f,
+            id: nextId,
+            subject: destination,
+            isBuiltIn: false,
+            source_device: 'Workspace copy',
+            created_at: now,
+            updated_at: now,
+          });
+        } else {
+          movedIds.add(f.id);
+          movedFiles.push({ ...f, subject: destination, updated_at: now });
+        }
+      });
+
+      const totalCount = movedFiles.length + copiedFiles.length;
+      const summaryName =
+        totalCount === 1
+          ? (movedFiles[0] || copiedFiles[0]).file_name
+          : `${totalCount} files`;
+      const details =
+        movedFiles.length > 0 && copiedFiles.length > 0
+          ? `Moved ${movedFiles.length} and copied ${copiedFiles.length} locked to ${destination}`
+          : copiedFiles.length > 0
+          ? `Copied to ${destination}`
+          : `Moved to ${destination}`;
+
+      updateWorkspace((prev) => ({
+        ...prev,
+        files: [
+          ...copiedFiles,
+          ...prev.files.map((item) =>
+            movedIds.has(item.id) ? { ...item, subject: destination, updated_at: now } : item
+          ),
+        ],
+        activity: [
+          {
+            action_type: copiedFiles.length > 0 && movedFiles.length === 0 ? 'copied' : 'edited',
+            file_name: summaryName,
+            details,
+            timestamp: now,
+          },
+          ...prev.activity,
+        ].slice(0, 30),
+      }));
+
+      if (cloudUserRef.current) {
+        const uid = cloudUserRef.current.uid;
+        [...copiedFiles, ...movedFiles].forEach((item) => {
+          void syncFileToCloud(uid, item).catch(() => undefined);
+        });
+      }
+
+      setModal(null);
+      clearSelection();
+      if (movedFiles.length > 0 && copiedFiles.length > 0) {
+        showToast(
+          `Transferred ${movedFiles.length} ${
+            movedFiles.length === 1 ? 'file' : 'files'
+          } and copied ${copiedFiles.length} locked ${
+            copiedFiles.length === 1 ? 'file' : 'files'
+          } to "${destination}"`
+        );
+      } else if (copiedFiles.length > 0) {
+        showToast(
+          copiedFiles.length === 1
+            ? `Copied to "${destination}" (original kept)`
+            : `Copied ${copiedFiles.length} locked files to "${destination}"`
+        );
+      } else {
+        showToast(
+          movedFiles.length === 1
+            ? `Transferred to "${destination}"`
+            : `Transferred ${movedFiles.length} files to "${destination}"`
+        );
+      }
+    };
+
+    if (destination === 'Secret folder' && Date.now() > secretUnlockedUntilRef.current) {
+      requestSensitiveAction('transfer files into the Secret folder', () => {
+        secretUnlockedUntilRef.current = Date.now() + 60000;
+        executeBatchMove();
+      });
+      return;
+    }
+    executeBatchMove();
+  };
+
+  const handleCreateSubject = (
+    code: string,
+    name: string,
+    semester: string,
+    instructor: string
+  ) => {
+    if (!code.trim() || !name.trim()) {
+      showToast('Enter both a subject code and name');
+      return;
+    }
+    const nextSubject: Subject = {
+      id: Date.now(),
+      subject_code: code.trim(),
+      subject_name: name.trim(),
+      semester: semester.trim(),
+      instructor: instructor.trim(),
+    };
+    updateWorkspace((prev) => ({
+      ...prev,
+      subjects: [nextSubject, ...prev.subjects],
+    }));
+    if (cloudUserRef.current) {
+      void syncSubjectToCloud(cloudUserRef.current.uid, nextSubject).catch(() => undefined);
+    }
+    setModal(null);
+    showToast('Subject created');
+  };
+
+  const handleCreateFile = (rawName: string, kind: string, destination: string) => {
+    let name = rawName.trim();
+    if (!name) {
+      showToast('Enter a file name');
+      return;
+    }
+    const extMap: Record<string, string> = {
+      javascript: 'js',
+      typescript: 'ts',
+      python: 'py',
+      java: 'java',
+      c: 'c',
+      cpp: 'cpp',
+      csharp: 'cs',
+      go: 'go',
+      rust: 'rs',
+      php: 'php',
+      ruby: 'rb',
+      swift: 'swift',
+      kotlin: 'kt',
+      sql: 'sql',
+      html: 'html',
+      css: 'css',
+      json: 'json',
+      markdown: 'md',
+      shell: 'sh',
+      plaintext: 'txt',
+      pdf: 'pdf',
+      docx: 'docx',
+    };
+    if (!name.includes('.')) {
+      name += `.${extMap[kind] || 'txt'}`;
+    }
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    const isDoc = ext === 'pdf' || ext === 'docx';
+    const content =
+      ext === 'html'
+        ? '<!doctype html>\n<html>\n<head><title>New page</title></head>\n<body>\n  <h1>Hello, world.</h1>\n</body>\n</html>'
+        : isDoc
+        ? ''
+        : '// Start writing here\n';
+
+    const now = new Date().toISOString();
+    const record: WorkspaceFile = {
+      id: Date.now(),
+      file_name: name,
+      file_type: isDoc ? (ext as 'pdf' | 'docx') : fileType(name),
+      language: languageFor(name),
+      subject: destination || 'Personal workspace',
+      file_size: new Blob([content]).size,
+      source_device: 'Workspace Editor',
+      content,
+      created_at: now,
+      updated_at: now,
+    };
+
+    updateWorkspace((prev) => ({
+      ...prev,
+      files: [record, ...prev.files],
+      activity: [
+        {
+          action_type: 'created',
+          file_name: name,
+          details: `Saved in ${record.subject}`,
+          timestamp: now,
+        },
+        ...prev.activity,
+      ].slice(0, 30),
+    }));
+    if (cloudUserRef.current) {
+      void syncFileToCloud(cloudUserRef.current.uid, record).catch(() => undefined);
+    }
+    publishActivity({
+      action_type: 'created',
+      file_name: name,
+      details: `Saved in ${record.subject}`,
+    });
+
+    setActiveFileId(record.id);
+    setEditorText(record.content);
+    setOpenFolder(record.subject);
+    if (record.file_type === 'code' || record.file_type === 'web') {
+      setModal(null);
+      setSection('Code Studio');
+    } else {
+      setSection('Files');
+      setModal({
+        type: 'document',
+        id: record.id,
+        docType:
+          record.file_type === 'pdf'
+            ? 'pdf'
+            : record.file_type === 'docx'
+            ? 'docx'
+            : 'text',
+      });
+    }
+    showToast('File created');
+  };
+
+  const handleUpdateFileContent = (id: number, nextContent: string) => {
+    const currentFiles = workspaceRef.current.files;
+    const f = currentFiles.find((x) => x.id === id);
+    if (!f) return;
+    const contentBytes = new Blob([nextContent]).size;
+    const nextSize =
+      f.assetUrl && !nextContent.startsWith('data:') ? f.file_size || contentBytes : contentBytes;
+    const currentUsed = currentFiles.reduce((sum, item) => sum + (Number(item.file_size) || 0), 0);
+    if (currentUsed - (Number(f.file_size) || 0) + nextSize > MAX_WORKSPACE_BYTES) {
+      showToast('Save rejected: 100 MB workspace limit exceeded');
+      return;
+    }
+    const now = new Date().toISOString();
+    updateWorkspace((prev) => ({
+      ...prev,
+      files: prev.files.map((item) =>
+        item.id === f.id
+          ? { ...item, content: nextContent, file_size: nextSize, updated_at: now }
+          : item
+      ),
+      activity: [
+        { action_type: 'edited', file_name: f.file_name, details: '', timestamp: now },
+        ...prev.activity,
+      ].slice(0, 30),
+    }));
+    if (cloudUserRef.current) {
+      void syncFileToCloud(cloudUserRef.current.uid, {
+        ...f,
+        content: nextContent,
+        file_size: nextSize,
+        updated_at: now,
+      }).catch(() => undefined);
+    }
+    publishActivity({
+      action_type: 'edited',
+      file_name: f.file_name,
+      details: 'Saved changes',
+    });
+    if (activeFileId === f.id) {
+      setEditorText(nextContent);
+    }
+    showToast(dbReady ? 'File changes saved' : 'File changes saved in this browser');
+  };
+
+  const handleSaveEditor = () => {
+    const currentFiles = workspaceRef.current.files;
+    const f =
+      currentFiles.find((x) => x.id === activeFileId) ||
+      currentFiles.find((x) => isEditableTextFile(x));
+    if (!f) return;
+    if (f.id !== activeFileId) {
+      setActiveFileId(f.id);
+    }
+    handleUpdateFileContent(f.id, editorText);
+  };
+
+  const handleSaveFile = (id: number) => {
+    const latest = workspaceRef.current;
+    const f = latest.files.find((x) => x.id === id);
+    if (!f) return;
+    if (id === activeFileId) {
+      handleSaveEditor();
+      return;
+    }
+    void persistWorkspace(latest);
+    if (cloudUserRef.current) {
+      void syncFileToCloud(cloudUserRef.current.uid, f).catch(() => undefined);
+    }
+    if (modal?.type === 'menu') {
+      setModal(null);
+    }
+    showToast(dbReady ? 'File saved to browser database' : 'File saved in this browser');
+  };
+
+  const handleRenameFile = (id: number, rawName: string) => {
+    const name = rawName.trim();
+    if (!name || !name.includes('.')) {
+      showToast('Enter a file name with its extension');
+      return;
+    }
+    const target = workspace.files.find((x) => x.id === id);
+    const now = new Date().toISOString();
+    const nextLang = languageFor(name);
+    const nextType = fileType(name);
+    updateWorkspace((prev) => ({
+      ...prev,
+      files: prev.files.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              file_name: name,
+              language: nextLang,
+              file_type: nextType,
+              updated_at: now,
+            }
+          : item
+      ),
+      activity: [
+        { action_type: 'edited', file_name: name, details: 'Renamed file', timestamp: now },
+        ...prev.activity,
+      ].slice(0, 30),
+    }));
+    if (cloudUserRef.current && target) {
+      void syncFileToCloud(cloudUserRef.current.uid, {
+        ...target,
+        file_name: name,
+        language: nextLang,
+        file_type: nextType,
+        updated_at: now,
+      }).catch(() => undefined);
+    }
+    publishActivity({
+      action_type: 'edited',
+      file_name: name,
+      details: 'Renamed file',
+    });
+    setModal(null);
+    showToast('File renamed and saved');
+  };
+
+  const handleDeleteFile = (id: number) => {
+    const f = workspaceRef.current.files.find((x) => x.id === id);
+    if (f && f.isBuiltIn) {
+      showToast(`"${f.file_name}" is locked and cannot be deleted.`);
+      return;
+    }
+    setModal({
+      type: 'confirm',
+      title: `Delete ${f?.file_name || 'this file'}?`,
+      message: 'This removes the file from this workspace. This action cannot be undone.',
+      confirmLabel: 'Delete file',
+      onConfirm: () => {
+        const now = new Date().toISOString();
+        const remaining = workspaceRef.current.files.filter((x) => x.id !== id);
+        const trackRemovedBuiltIn = REMOVABLE_BUILT_IN_IDS.has(id);
+        updateWorkspace((prev) => ({
+          ...prev,
+          files: prev.files.filter((x) => x.id !== id),
+          deletedBuiltInIds: trackRemovedBuiltIn
+            ? Array.from(new Set([...(prev.deletedBuiltInIds || []), id]))
+            : prev.deletedBuiltInIds || [],
+          activity: [
+            {
+              action_type: 'deleted',
+              file_name: f?.file_name || 'File',
+              details: '',
+              timestamp: now,
+            },
+            ...prev.activity,
+          ].slice(0, 30),
+        }));
+        if (cloudUserRef.current) {
+          void deleteFileFromCloud(cloudUserRef.current.uid, id).catch(() => undefined);
+        }
+        publishActivity({
+          action_type: 'deleted',
+          file_name: f?.file_name || 'File',
+          details: 'Removed from workspace',
+        });
+        if (activeFileId === id) {
+          const nextEditable = remaining.find((x) => isEditableTextFile(x));
+          setActiveFileId(nextEditable?.id ?? null);
+          setEditorText(nextEditable?.content || '');
+        }
+        setSelectedFileIds((prev) => prev.filter((x) => x !== id));
+        setModal(null);
+        showToast('File deleted');
+      },
+    });
+  };
+
+  const handleDeleteSelectedFiles = (ids: number[]) => {
+    const idSet = new Set(ids);
+    const targets = workspaceRef.current.files.filter((x) => idSet.has(x.id));
+    if (!targets.length) {
+      clearSelection();
+      return;
+    }
+    const deletable = targets.filter((f) => !f.isBuiltIn);
+    const lockedFiles = targets.filter((f) => f.isBuiltIn);
+    if (deletable.length === 0) {
+      showToast('Locked files cannot be deleted.');
+      return;
+    }
+
+    const deletableIds = new Set(deletable.map((f) => f.id));
+    const lockedNote =
+      lockedFiles.length > 0
+        ? ` ${lockedFiles.length} locked ${
+            lockedFiles.length === 1 ? 'file' : 'files'
+          } will remain untouched.`
+        : '';
+
+    setModal({
+      type: 'confirm',
+      title:
+        deletable.length === 1
+          ? `Delete ${deletable[0].file_name}?`
+          : `Delete ${deletable.length} files?`,
+      message: `This removes ${
+        deletable.length === 1 ? 'the selected file' : `${deletable.length} selected files`
+      } from this workspace. This action cannot be undone.${lockedNote}`,
+      confirmLabel: deletable.length === 1 ? 'Delete file' : `Delete ${deletable.length} files`,
+      onConfirm: () => {
+        const now = new Date().toISOString();
+        const currentFiles = workspaceRef.current.files;
+        const removed = currentFiles.filter((x) => deletableIds.has(x.id) && !x.isBuiltIn);
+        const remaining = currentFiles.filter((x) => !deletableIds.has(x.id) || x.isBuiltIn);
+        if (!removed.length) {
+          clearSelection();
+          setModal(null);
+          return;
+        }
+        const removedBuiltInIds = removed
+          .filter((x) => REMOVABLE_BUILT_IN_IDS.has(x.id))
+          .map((x) => x.id);
+        const summaryName =
+          removed.length === 1 ? removed[0].file_name : `${removed.length} files`;
+        const details =
+          removed.length > 1
+            ? `${removed
+                .slice(0, 3)
+                .map((f) => f.file_name)
+                .join(', ')}${removed.length > 3 ? ` +${removed.length - 3} more` : ''}`
+            : '';
+
+        updateWorkspace((prev) => ({
+          ...prev,
+          files: prev.files.filter((x) => !deletableIds.has(x.id) || x.isBuiltIn),
+          deletedBuiltInIds:
+            removedBuiltInIds.length > 0
+              ? Array.from(new Set([...(prev.deletedBuiltInIds || []), ...removedBuiltInIds]))
+              : prev.deletedBuiltInIds || [],
+          activity: [
+            {
+              action_type: 'deleted',
+              file_name: summaryName,
+              details,
+              timestamp: now,
+            },
+            ...prev.activity,
+          ].slice(0, 30),
+        }));
+
+        if (cloudUserRef.current) {
+          const uid = cloudUserRef.current.uid;
+          removed.forEach((f) => {
+            void deleteFileFromCloud(uid, f.id).catch(() => undefined);
+          });
+        }
+        publishActivity({
+          action_type: 'deleted',
+          file_name: summaryName,
+          details: details || 'Removed from workspace',
+        });
+
+        if (activeFileId !== null && deletableIds.has(activeFileId)) {
+          const nextEditable = remaining.find((x) => isEditableTextFile(x));
+          setActiveFileId(nextEditable?.id ?? null);
+          setEditorText(nextEditable?.content || '');
+        }
+        clearSelection();
+        setModal(null);
+        showToast(removed.length === 1 ? 'File deleted' : `Deleted ${removed.length} files`);
+      },
+    });
+  };
+
+  const handleDownloadFile = (id: number) => {
+    const f = workspaceRef.current.files.find((x) => x.id === id);
+    if (!f) return;
+    requestSensitiveAction('download a workspace file', async () => {
+      try {
+        const blob = await fetchFileBlob(f);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = f.file_name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setModal((prev) =>
+          prev?.type === 'menu' || prev?.type === 'share' || prev?.type === 'quick-actions'
+            ? null
+            : prev
+        );
+        showToast('Download started');
+      } catch {
+        showToast('Could not download this file');
+      }
+    });
+  };
+
+  const handleDownloadSelectedFiles = (ids: number[]) => {
+    const idSet = new Set(ids);
+    const targets = workspaceRef.current.files.filter((x) => idSet.has(x.id));
+    if (!targets.length) {
+      clearSelection();
+      return;
+    }
+    if (targets.length === 1) {
+      handleDownloadFile(targets[0].id);
+      clearSelection();
+      return;
+    }
+
+    requestSensitiveAction('download selected workspace files', async () => {
+      try {
+        const zip = new JSZip();
+        const usedNames = new Set<string>();
+        for (const f of targets) {
+          const blob = await fetchFileBlob(f);
+          const original = f.file_name || `file-${f.id}`;
+          let entryName = original;
+          let counter = 2;
+          while (usedNames.has(entryName.toLowerCase())) {
+            const dotIdx = original.lastIndexOf('.');
+            entryName =
+              dotIdx > 0
+                ? `${original.slice(0, dotIdx)} (${counter})${original.slice(dotIdx)}`
+                : `${original} (${counter})`;
+            counter += 1;
+          }
+          usedNames.add(entryName.toLowerCase());
+          zip.file(entryName, blob);
+        }
+        const archiveBlob = await zip.generateAsync({ type: 'blob' });
+        const url = URL.createObjectURL(archiveBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'selected-files.zip';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        clearSelection();
+        showToast(`Downloaded ${targets.length} files as ZIP`);
+      } catch {
+        showToast('Could not download the selected files');
+      }
+    });
+  };
+
+  const handleShareWithDevice = async (id: number) => {
+    const f = workspaceRef.current.files.find((x) => x.id === id);
+    if (!f) return;
+    const blob = await fetchFileBlob(f);
+    const file = new File([blob], f.file_name, {
+      type: f.mime_type || blob.type || 'application/octet-stream',
+    });
+    try {
+      if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+        await navigator.share({
+          files: [file],
+          title: f.file_name,
+          text: 'Shared from File Code Manager',
+        });
+        showToast('Share sheet opened');
+      } else {
+        showToast('Browser share sheet unavailable; download a copy to attach.');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name !== 'AbortError') {
+        showToast('Could not open device share sheet');
+      }
+    }
+  };
+
+  const handleCopyFileDetails = async (id: number) => {
+    const f = workspace.files.find((x) => x.id === id);
+    if (!f) return;
+    const text = `File: ${f.file_name}\nType: ${f.file_type.toUpperCase()}\nSize: ${fmtSize(
+      f.file_size || 0
+    )}\nFolder: ${f.subject || 'Personal workspace'}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('File details copied');
+    } catch {
+      showToast('Clipboard unavailable in this browser');
+    }
+  };
+
+  const handleRunCode = async (options?: { stdin?: string }) => {
+    const activeFile =
+      workspace.files.find((x) => x.id === activeFileId) ||
+      workspace.files.find((x) => x.file_type === 'code' || x.file_type === 'web') ||
+      null;
+    if (!activeFile) return;
+
+    if (activeFile.language === 'html' || activeFile.file_type === 'web') {
+      updateWorkspace((prev) => ({
+        ...prev,
+        files: prev.files.map((item) =>
+          item.id === activeFile.id ? { ...item, content: editorText } : item
+        ),
+      }));
+      setRunOutput('HTML preview updated');
+      showToast('HTML preview updated in Output');
+      return { output: 'HTML preview updated' };
+    }
+
+    const stdin = options?.stdin || '';
+
+    if (['c', 'cpp', 'python', 'typescript', 'sql', 'shell'].includes(activeFile.language)) {
+      setRunOutput(`Running ${activeFile.language.toUpperCase()}…`);
+      try {
+        const resp = await fetch('/api/compile-run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            language: activeFile.language,
+            code: editorText,
+            stdin,
+          }),
+        });
+        const data = (await resp.json()) as {
+          compiled?: boolean;
+          compiler?: string;
+          compilerOutput?: string;
+          stdout?: string;
+          stderr?: string;
+          exitCode?: number;
+          timedOut?: boolean;
+          durationMs?: number;
+          error?: string;
+        };
+
+        if (!resp.ok || data.error) {
+          const msg = data.error || 'Compiler request failed.';
+          setRunOutput(msg);
+          return { output: msg, compilerOutput: msg };
+        }
+
+        if (!data.compiled) {
+          const errOut = `[${data.compiler} compilation failed · exit ${data.exitCode}]\n${data.compilerOutput || ''}`;
+          setRunOutput(errOut);
+          return {
+            output: errOut,
+            compilerOutput: data.compilerOutput || errOut,
+          };
+        }
+
+        const parts = [
+          data.compilerOutput ? `[Compiler warnings]\n${data.compilerOutput}` : '',
+          data.stdout || '',
+          data.stderr ? `[stderr]\n${data.stderr}` : '',
+          `\n[Exited with code ${data.exitCode ?? 0}${data.timedOut ? ' (timed out)' : ''} in ${data.durationMs ?? 0} ms]`,
+        ].filter(Boolean);
+        const formatted = parts.join('\n');
+        setRunOutput(formatted);
+        return {
+          output: formatted,
+          compilerOutput: data.compilerOutput || '',
+        };
+      } catch {
+        const offlineMsg =
+          'Offline or compiler server unreachable. Server compilation (C, C++, Python, TypeScript, SQL, Bash) requires an active connection; HTML and JavaScript still run offline in your browser.';
+        setRunOutput(offlineMsg);
+        return { output: offlineMsg, compilerOutput: offlineMsg };
+      }
+    }
+
+    if (activeFile.language !== 'javascript') {
+      const msg =
+        'This language can be edited and saved here. Built-in execution supports C, C++, Python, TypeScript, SQL, Shell/Bash, JavaScript, and HTML.';
+      setRunOutput(msg);
+      return { output: msg };
+    }
+
+    setRunOutput('Running…');
+    return await new Promise<{ output: string }>((resolve) => {
+      const workerCode = `self.console={log:(...a)=>postMessage(a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' ')),error:(...a)=>postMessage('Error: '+a.join(' ')),warn:(...a)=>postMessage(a.join(' '))};try{(new Function(${JSON.stringify(
+        editorText
+      )}))()}catch(e){postMessage('Error: '+e.message)}close()`;
+      const blobUrl = URL.createObjectURL(
+        new Blob([workerCode], { type: 'text/javascript' })
+      );
+      const worker = new Worker(blobUrl);
+      const lines: string[] = [];
+      let totalChars = 0;
+      let truncated = false;
+      let finished = false;
+      let timerId = 0;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        window.clearTimeout(timerId);
+        worker.terminate();
+        URL.revokeObjectURL(blobUrl);
+        if (truncated) lines.push('… Output truncated.');
+        const outText = lines.join('\n') || 'Program finished with no console output.';
+        setRunOutput(outText);
+        resolve({ output: outText });
+      };
+      worker.onmessage = (e) => {
+        if (lines.length >= 500 || totalChars >= 65_536) {
+          truncated = true;
+          return;
+        }
+        const entry = String(e.data).slice(0, 4096);
+        totalChars += entry.length;
+        lines.push(entry);
+      };
+      worker.onerror = (e) => {
+        lines.push(e.message || 'Runtime error');
+        finish();
+      };
+      timerId = window.setTimeout(finish, 1200);
+    });
+  };
+
+  const handleSaveToFolder = async () => {
+    const f = workspace.files.find((x) => x.id === activeFileId);
+    if (!f) return;
+    handleSaveEditor();
+    const picker = (
+      window as unknown as {
+        showSaveFilePicker?: (opts: { suggestedName: string }) => Promise<{
+          createWritable: () => Promise<{
+            write: (data: string) => Promise<void>;
+            close: () => Promise<void>;
+          }>;
+        }>;
+      }
+    ).showSaveFilePicker;
+
+    if (!picker) {
+      setModal(null);
+      handleDownloadFile(f.id);
+      return;
+    }
+    try {
+      const handle = await picker({ suggestedName: f.file_name });
+      const writable = await handle.createWritable();
+      await writable.write(editorText);
+      await writable.close();
+      setModal(null);
+      showToast('Saved to selected location');
+    } catch (err) {
+      if (err instanceof Error && err.name !== 'AbortError') {
+        showToast('Could not save to that location');
+      }
+    }
+  };
+
+  const handleExportData = () => {
+    requestSensitiveAction('export workspace data', () => {
+      const data = JSON.stringify(
+        {
+          profile: workspace.user,
+          subjects: workspace.subjects,
+          folders: workspace.folders,
+          files: workspace.files,
+          activity: workspace.activity,
+        },
+        null,
+        2
+      );
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+      a.download = 'campus-workspace-export.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      showToast('Workspace export downloaded');
+    });
+  };
+
+  const handleImportBackup = async (file: File) => {
+    if (file.size > 25 * 1024 * 1024) {
+      showToast('Backup file exceeds 25 MB limit');
+      return;
+    }
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as {
+        profile?: Partial<UserProfile>;
+        subjects?: unknown[];
+        folders?: unknown[];
+        files?: unknown[];
+      };
+      if (!parsed || typeof parsed !== 'object') {
+        showToast('Invalid backup JSON structure');
+        return;
+      }
+
+      const incomingFilesRaw = Array.isArray(parsed.files) ? parsed.files : [];
+      const incomingSubjectsRaw = Array.isArray(parsed.subjects) ? parsed.subjects : [];
+      const incomingFoldersRaw = Array.isArray(parsed.folders) ? parsed.folders : [];
+
+      const existingIds = new Set(workspace.files.map((f) => f.id));
+      let nextBytes = usedBytes;
+      const restoredFiles: WorkspaceFile[] = [];
+
+      for (const item of incomingFilesRaw) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Partial<WorkspaceFile>;
+        const name = typeof rec.file_name === 'string' ? rec.file_name.trim().slice(0, 180) : '';
+        if (!name) continue;
+        const inferredType = fileType(name);
+        const content = typeof rec.content === 'string' ? rec.content : '';
+        if (
+          inferredType === 'pdf' &&
+          content.trimStart().toLowerCase().startsWith('data:') &&
+          !isSafePdfUrl(content)
+        ) {
+          continue;
+        }
+        const actualSize = new Blob([content]).size;
+        const parsedSize = Number(rec.file_size);
+        const size =
+          Number.isFinite(parsedSize) && parsedSize >= actualSize
+            ? Math.floor(parsedSize)
+            : actualSize;
+        if (nextBytes + size > MAX_WORKSPACE_BYTES) continue;
+        let id =
+          typeof rec.id === 'number' && Number.isFinite(rec.id) && rec.id > 0
+            ? Math.floor(rec.id)
+            : Date.now() + Math.floor(Math.random() * 100000);
+        while (existingIds.has(id)) {
+          id += 1;
+        }
+        existingIds.add(id);
+        nextBytes += size;
+        restoredFiles.push({
+          id,
+          file_name: name,
+          file_type: inferredType,
+          language: typeof rec.language === 'string' ? rec.language : languageFor(name),
+          subject:
+            typeof rec.subject === 'string' && rec.subject.trim()
+              ? rec.subject.trim().slice(0, 120)
+              : 'Personal workspace',
+          file_size: size,
+          mime_type: typeof rec.mime_type === 'string' ? rec.mime_type : undefined,
+          source_device: 'Backup Restore',
+          content,
+          created_at:
+            typeof rec.created_at === 'string' ? rec.created_at : new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        });
+      }
+
+      const existingSubjectNames = new Set(
+        workspace.subjects.map((s) => s.subject_name.toLowerCase())
+      );
+      const existingSubjectIds = new Set(workspace.subjects.map((s) => s.id));
+      const restoredSubjects: Subject[] = [];
+      for (const item of incomingSubjectsRaw) {
+        if (!item || typeof item !== 'object') continue;
+        const sub = item as Partial<Subject>;
+        const sName =
+          typeof sub.subject_name === 'string' ? sub.subject_name.trim().slice(0, 120) : '';
+        const sCode =
+          typeof sub.subject_code === 'string' ? sub.subject_code.trim().slice(0, 40) : '';
+        if (!sName || !sCode || existingSubjectNames.has(sName.toLowerCase())) continue;
+        existingSubjectNames.add(sName.toLowerCase());
+        let sid = Number(sub.id) || Date.now() + Math.floor(Math.random() * 100000);
+        while (existingSubjectIds.has(sid)) sid += 1;
+        existingSubjectIds.add(sid);
+        restoredSubjects.push({
+          id: sid,
+          subject_code: sCode,
+          subject_name: sName,
+          semester: typeof sub.semester === 'string' ? sub.semester.slice(0, 80) : '',
+          instructor: typeof sub.instructor === 'string' ? sub.instructor.slice(0, 80) : '',
+        });
+      }
+
+      const existingFolderNames = new Set(
+        workspace.folders.map((f) => f.name.toLowerCase())
+      );
+      const existingFolderIds = new Set(workspace.folders.map((f) => f.id));
+      const restoredFolders: CustomFolder[] = [];
+      for (const item of incomingFoldersRaw) {
+        if (!item || typeof item !== 'object') continue;
+        const fld = item as Partial<CustomFolder>;
+        const fname = typeof fld.name === 'string' ? fld.name.trim().slice(0, 80) : '';
+        if (!fname || existingFolderNames.has(fname.toLowerCase())) continue;
+        existingFolderNames.add(fname.toLowerCase());
+        let fid = Number(fld.id) || Date.now() + Math.floor(Math.random() * 100000);
+        while (existingFolderIds.has(fid)) fid += 1;
+        existingFolderIds.add(fid);
+        restoredFolders.push({
+          id: fid,
+          name: fname,
+        });
+      }
+
+      if (!restoredFiles.length && !restoredSubjects.length && !restoredFolders.length) {
+        showToast('No new workspace items found in that backup');
+        return;
+      }
+
+      const now = new Date().toISOString();
+      updateWorkspace((prev) => ({
+        ...prev,
+        files: [...restoredFiles, ...prev.files],
+        subjects: [...restoredSubjects, ...prev.subjects],
+        folders: [...prev.folders, ...restoredFolders],
+        activity: [
+          {
+            action_type: 'uploaded',
+            file_name: file.name,
+            details: `Restored ${restoredFiles.length} files, ${restoredSubjects.length} subjects`,
+            timestamp: now,
+          },
+          ...prev.activity,
+        ].slice(0, 30),
+      }));
+
+      if (cloudUserRef.current) {
+        const uid = cloudUserRef.current.uid;
+        restoredFiles.forEach((rf) => void syncFileToCloud(uid, rf).catch(() => undefined));
+        restoredSubjects.forEach((rs) => void syncSubjectToCloud(uid, rs).catch(() => undefined));
+        restoredFolders.forEach((rfl) => void syncFolderToCloud(uid, rfl).catch(() => undefined));
+      }
+
+      showToast(
+        `Restored ${restoredFiles.length} files & ${restoredSubjects.length} subjects`
+      );
+    } catch {
+      showToast('Could not parse backup JSON file');
+    }
+  };
+
+  const handleConfirmDeleteAccount = () => {
+    setModal({
+      type: 'confirm',
+      title: 'Delete this workspace?',
+      message:
+        'This clears the local profile, subjects, files, and activity on this browser immediately.',
+      confirmLabel: 'Delete workspace',
+      onConfirm: async () => {
+        clearLocalWorkspaceKeys();
+        if (dbRef.current) {
+          await deleteWorkspaceFromDb(dbRef.current);
+        }
+        const resetState: WorkspaceData = {
+          ...DEFAULT_WORKSPACE,
+          files: [],
+          subjects: [],
+          activity: [],
+          devices: [],
+          folders: [],
+        };
+        setWorkspace(resetState);
+        setModal(null);
+        showToast('Local workspace cleared');
+      },
+    });
+  };
+
+  const q = search.trim().toLowerCase();
+  const matchedFiles = workspace.files
+    .filter((f) => {
+      if (f.subject === 'Secret folder') return false;
+      if (!q) return true;
+      const metaMatch = `${f.file_name} ${f.subject || ''}`.toLowerCase().includes(q);
+      const bodyMatch =
+        typeof f.content === 'string' &&
+        !f.content.startsWith('data:') &&
+        f.content.toLowerCase().includes(q);
+      return metaMatch || bodyMatch;
+    })
+    .slice(0, 5);
+  const matchedSubjects = workspace.subjects
+    .filter((s) => !q || `${s.subject_name} ${s.subject_code}`.toLowerCase().includes(q))
+    .slice(0, 3);
+
+  const navItems: Array<[Section, string, React.ReactNode]> = [
+    ['Dashboard', 'Home', <BookOpen key="home" className="h-4 w-4" />],
+    ['Subjects', 'Subjects', <BookOpen key="sub" className="h-4 w-4" />],
+    ['Code Studio', 'Code Studio', <Code2 key="code" className="h-4 w-4" />],
+    ['Files', 'My files', <FolderOpen key="files" className="h-4 w-4" />],
+    ['Settings', 'Settings', <SettingsIcon key="set" className="h-4 w-4" />],
+  ];
+
+  const greeting =
+    new Date().getHours() < 12
+      ? 'Good morning'
+      : new Date().getHours() < 18
+      ? 'Good afternoon'
+      : 'Good evening';
+
+  const currentDropDestination =
+    section === 'Subjects' && openSubject
+      ? openSubject
+      : section === 'Files' && openFolder
+      ? openFolder
+      : 'Personal workspace';
+
+  return (
+    <div
+      className={`retro-canvas min-h-screen text-[#181715] dark:text-[#f0ece2] ${
+        workspace.background === 'Subtle Dot Matrix' ? 'dot-grid-bg' : ''
+      }`}
+    >
+      {/* Global Drag-Over Visual Frame */}
+      {isWindowDragging && (
+        <div className="pointer-events-none fixed inset-4 z-40 grid place-items-center rounded-lg border-2 border-dashed border-[#8f5b06] bg-[#ebe5d8]/92 backdrop-blur-xs dark:border-[#eab347] dark:bg-[#111214]/92">
+          <div className="ios-card px-7 py-5 text-center">
+            <Upload className="mx-auto h-7 w-7 text-[#8f5b06] dark:text-[#eab347]" />
+            <div className="mt-2 font-display text-lg font-bold">
+              Drop files to save into {currentDropDestination}
+            </div>
+            <div className="mt-1 text-xs text-[#575147] dark:text-[#a39d91]">
+              Release to import directly into your workspace
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Top Navigation */}
+      <header className="ios-glass sticky top-0 z-30 border-b-[1.5px] border-[#23201b] dark:border-b dark:border-[#2f333c]">
+        <div className="mx-auto flex h-[70px] max-w-6xl items-center gap-3 px-4 md:gap-4 md:px-6">
+          <button
+            type="button"
+            aria-label="Open navigation menu"
+            onClick={() => setMenuOpen((v) => !v)}
+            className="retro-btn-secondary h-10 w-10 p-0"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('Dashboard')}
+            className="flex shrink-0 items-center gap-3 whitespace-nowrap"
+          >
+            <BrandMark size={40} />
+            <div className="text-left leading-none">
+              <span className="font-display text-xl font-extrabold tracking-tight text-[#181715] dark:text-[#f2eee4] sm:text-2xl">
+                Study<span className="text-[#8f5b06] dark:text-[#eab347]">space</span>
+              </span>
+              <span className="hidden font-mono text-[10px] font-medium text-[#575147] dark:text-[#a39d91] sm:block sm:mt-0.5">
+                File Code Manager
+              </span>
+            </div>
+          </button>
+
+          <div className="relative mx-auto flex-1 max-w-lg">
+            <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#575147] dark:text-[#8f897e]" />
+            <input
+              value={search}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => window.setTimeout(() => setSearchFocused(false), 160)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setSearchFocused(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  setSearchFocused(false);
+                  navigate('Files');
+                }
+                if (e.key === 'Escape') {
+                  setSearchFocused(false);
+                }
+              }}
+              placeholder="Search files, subjects, or pages"
+              className="retro-input w-full py-2 pl-10 pr-4 text-sm placeholder:text-[#736c60] dark:placeholder:text-[#7a756b]"
+            />
+
+            {searchFocused && (
+              <div className="ios-card absolute left-0 right-0 top-12 z-40 p-2">
+                <div className="px-3 py-1.5 font-mono text-[11px] font-medium text-[#575147] dark:text-[#a39d91]">
+                  {q ? 'Search results' : 'Quick access'}
+                </div>
+                {matchedFiles.map((f) => {
+                  const isContentMatch =
+                    Boolean(q) &&
+                    !`${f.file_name} ${f.subject || ''}`.toLowerCase().includes(q);
+                  return (
+                    <button
+                      key={`file-${f.id}`}
+                      type="button"
+                      onMouseDown={() => handleOpenFile(f.id)}
+                      className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition hover:bg-[#e8e0cf] dark:hover:bg-[#23272f]"
+                    >
+                      <FileIconBadge type={f.file_type} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{f.file_name}</span>
+                        <span className="text-xs text-[#575147] dark:text-[#a39d91]">
+                          {f.subject || 'Personal workspace'}
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+                        {isContentMatch ? 'Content match' : 'File'}
+                      </span>
+                    </button>
+                  );
+                })}
+                {matchedSubjects.map((s) => (
+                  <button
+                    key={`subject-${s.id}`}
+                    type="button"
+                    onMouseDown={() => {
+                      setSection('Subjects');
+                      setOpenSubject(s.subject_name);
+                    }}
+                    className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-left transition hover:bg-[#e8e0cf] dark:hover:bg-[#23272f]"
+                  >
+                    <span className="grid h-9 w-9 place-items-center rounded-md border border-[#181715] bg-[#181715] text-[#f4c96b] dark:border-[#eab347] dark:bg-[#eab347] dark:text-[#141311]">
+                      <BookOpen className="h-4 w-4" />
+                    </span>
+                    <span className="flex-1 text-sm font-medium">{s.subject_name}</span>
+                    <span className="font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">Subject</span>
+                  </button>
+                ))}
+                {matchedFiles.length === 0 && matchedSubjects.length === 0 && (
+                  <div className="p-3 text-xs text-[#575147] dark:text-[#a39d91]">
+                    No matching files or subjects.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div
+            title={
+              wsConnected
+                ? `WebSocket connected · ${onlineCount} active ${onlineCount === 1 ? 'session' : 'sessions'}`
+                : 'Connecting to live workspace WebSocket…'
+            }
+            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 font-mono text-[11px] font-medium text-[#575147] dark:text-[#a39d91] md:inline-flex"
+          >
+            <Radio
+              className={`h-3.5 w-3.5 ${
+                wsConnected ? 'text-[#236b5e] dark:text-[#eab347]' : 'text-[#8b8374]'
+              }`}
+            />
+            <span className={wsConnected ? 'text-[#181715] dark:text-[#f0ece2]' : ''}>
+              {wsConnected ? `Live · ${onlineCount}` : 'Syncing'}
+            </span>
+          </div>
+
+          <PWAInstallButton />
+
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsTab('account');
+              navigate('Settings');
+            }}
+            aria-label="Account profile and settings"
+            className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-lg border-[1.5px] border-[#181715] bg-[#181715] font-mono text-sm font-bold text-[#f4c96b] shadow-[2px_2px_0_rgba(24,23,21,0.28)] transition hover:-translate-y-0.5 hover:border-[#8f5b06] dark:border-[#eab347] dark:bg-[#eab347] dark:text-[#141311] dark:shadow-[0_2px_0_#6d4c0e]"
+          >
+            {workspace.user.avatar ? (
+              <img
+                src={workspace.user.avatar}
+                alt="Profile"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              (workspace.user.first_name || 'A')[0]
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Slide-out Navigation Drawer */}
+      {menuOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
+          onClick={() => setMenuOpen(false)}
+        >
+          <nav
+            aria-label="Primary navigation"
+            className="flex h-full w-[300px] flex-col border-r-[1.5px] border-[#23201b] bg-[#f4efe3] p-4 shadow-[6px_0_0_rgba(24,23,21,0.18)] dark:border-r dark:border-[#31353e] dark:bg-[#15171b] dark:shadow-[8px_0_24px_rgba(0,0,0,0.65)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="ios-line mb-4 flex items-center gap-3 border-b px-1 pb-4 pt-1">
+              <BrandMark size={40} />
+              <div className="min-w-0">
+                <div className="font-display text-lg font-extrabold tracking-tight text-[#181715] dark:text-[#f2eee4]">
+                  Study<span className="text-[#8f5b06] dark:text-[#eab347]">space</span>
+                </div>
+                <div className="truncate font-mono text-[10px] font-medium text-[#575147] dark:text-[#a39d91]">
+                  File Code Manager
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close menu"
+                onClick={() => setMenuOpen(false)}
+                className="ml-auto rounded-md p-1.5 text-[#575147] transition hover:bg-[#e2dac9] hover:text-[#181715] dark:text-[#a39d91] dark:hover:bg-[#23272f] dark:hover:text-[#f0ece2]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Tap Account -> Shows Profile First */}
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsTab('account');
+                navigate('Settings');
+              }}
+              className="ios-card mb-4 flex w-full items-center gap-3 p-3 text-left hover:border-[#8f5b06] dark:hover:border-[#eab347]"
+            >
+              <div className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-md border-[1.5px] border-[#181715] bg-[#181715] font-mono text-sm font-bold text-[#f4c96b] dark:border-[#eab347] dark:bg-[#eab347] dark:text-[#141311]">
+                {workspace.user.avatar ? (
+                  <img
+                    src={workspace.user.avatar}
+                    alt="Profile"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  (workspace.user.first_name || 'A')[0]
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-display text-sm font-bold text-[#181715] dark:text-[#f0ece2]">
+                  {displayUserName}
+                </div>
+                <div className="truncate text-[11px] text-[#575147] dark:text-[#a39d91]">
+                  {workspace.user.course || 'Student'} · View profile
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 shrink-0 text-[#8f5b06] dark:text-[#eab347]" />
+            </button>
+
+            <div className="space-y-1.5">
+              {navItems.map(([key, label, icon]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    if (key === 'Settings') setSettingsTab('account');
+                    navigate(key);
+                  }}
+                  className={`flex w-full items-center gap-3 rounded-md px-3.5 py-2.5 text-sm font-semibold transition ${
+                    section === key
+                      ? 'border-[1.5px] border-[#181715] bg-[#181715] text-[#f4c96b] shadow-[2px_2px_0_rgba(24,23,21,0.28)] dark:border-[#eab347] dark:bg-[#eab347] dark:text-[#141311] dark:shadow-[0_2px_0_#6d4c0e]'
+                      : 'border border-transparent text-[#2d2923] hover:border-[#23201b]/20 hover:bg-[#e8e0cf] dark:text-[#d7d2c7] dark:hover:border-[#323640] dark:hover:bg-[#1f2228]'
+                  }`}
+                >
+                  {icon}
+                  <span>{label}</span>
+                  {key === 'Files' && (
+                    <span
+                      className={`ml-auto font-mono text-xs ${
+                        section === key ? 'text-[#f4c96b]/85 dark:text-[#141311]/75' : 'text-[#575147] dark:text-[#a39d91]'
+                      }`}
+                    >
+                      {workspace.files.length}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <div className="ios-line mt-4 space-y-1 border-t pt-3">
+              <div className="px-3 py-1 font-mono text-[11px] font-medium text-[#575147] dark:text-[#a39d91]">
+                Account &amp; Credits
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsTab('account');
+                  navigate('Settings');
+                }}
+                className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold text-[#2d2923] transition hover:bg-[#e8e0cf] dark:text-[#d7d2c7] dark:hover:bg-[#1f2228]"
+              >
+                <User className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+                <span>Account Profile</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsTab('privacy');
+                  navigate('Settings');
+                }}
+                className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold text-[#2d2923] transition hover:bg-[#e8e0cf] dark:text-[#d7d2c7] dark:hover:bg-[#1f2228]"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+                <span>Privacy &amp; Information</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setModal({ type: 'credits' });
+                }}
+                className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold text-[#2d2923] transition hover:bg-[#e8e0cf] dark:text-[#d7d2c7] dark:hover:bg-[#1f2228]"
+              >
+                <Award className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+                <span>Credits</span>
+              </button>
+            </div>
+
+            <div className="ios-line mt-auto space-y-2 border-t pt-3">
+              <div className="flex items-center justify-between rounded-md border border-[#23201b]/20 bg-[#e8e1d1] px-3 py-2 text-xs dark:border-[#2c3038] dark:bg-[#111317]">
+                <span className="flex items-center gap-1.5 font-medium text-[#454038] dark:text-[#c7c1b6]">
+                  <Radio className={`h-3.5 w-3.5 ${wsConnected ? 'text-[#236b5e] dark:text-[#eab347]' : 'text-[#8b8374]'}`} />
+                  <span>WebSocket</span>
+                </span>
+                <span className="font-mono text-[11px] font-semibold text-[#181715] dark:text-[#eab347]">
+                  {wsConnected ? `Connected (${onlineCount})` : 'Connecting'}
+                </span>
+              </div>
+            </div>
+          </nav>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className={`mx-auto max-w-6xl p-4 md:p-6 ${selectionMode ? 'pb-28 md:pb-24' : ''}`}>
+        {section === 'Dashboard' && (
+          <div className="space-y-9">
+            <section className="mx-auto max-w-4xl pt-5 text-center md:pt-9">
+              <p className="font-mono text-xs font-medium text-[#8f5b06] dark:text-[#eab347]">
+                Studyspace · File Code Manager
+              </p>
+              <h1 className="mt-3 font-display text-4xl font-extrabold tracking-tight text-[#181715] dark:text-[#f2eee4] md:text-5xl">
+                {greeting}, <span className="text-[#8f5b06] dark:text-[#eab347]">{workspace.user.first_name || 'Student'}</span>
+              </h1>
+              <p className="mx-auto mt-3 max-w-2xl text-sm text-[#575147] dark:text-[#a39d91] md:text-base">
+                Retro-modern coursework vault, live web portals, and code studio built for students.
+              </p>
+
+              <div className="mt-7 flex flex-wrap justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setModal({ type: 'folder' })}
+                  className="retro-btn-secondary px-4 py-2.5 text-sm"
+                >
+                  <FolderPlus className="h-4 w-4 text-[#8f5b06] dark:text-[#eab347]" />
+                  <span>New folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModal({ type: 'file', folder: 'Personal workspace' })}
+                  className="retro-btn-primary px-5 py-2.5 text-sm"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>New file</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('Code Studio')}
+                  className="retro-btn-secondary px-4 py-2.5 text-sm"
+                >
+                  <Code2 className="h-4 w-4 text-[#8f5b06] dark:text-[#eab347]" />
+                  <span>Code Studio</span>
+                </button>
+              </div>
+            </section>
+
+            <FileDropZone
+              destination="Personal workspace"
+              title="Drop files here to import into your workspace"
+              description="Drag any code, document, PDF, or image file onto this dashed box — or click to choose files."
+              onFilesSelected={handleUploadFiles}
+            />
+
+            <MotivationQuoteCard
+              onViewAllFiles={() => {
+                setOpenFolder(null);
+                navigate('Files');
+              }}
+            />
+
+            <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <button
+                type="button"
+                onClick={() => setModal({ type: 'it-folder' })}
+                className="retro-card-dark group p-5 text-left hover:-translate-y-0.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="grid h-10 w-10 place-items-center rounded-md border border-[#f4c96b]/60 bg-[#eab347] text-[#141311] shadow-[0_2px_0_#6d4c0e]">
+                    <FolderOpen className="h-5 w-5" />
+                  </span>
+                  <span className="font-mono text-[11px] font-medium text-[#eab347]">
+                    Built-in
+                  </span>
+                </div>
+                <div className="mt-4 font-display text-xl font-bold text-[#f4f0e6]">IT Folder</div>
+                <div className="mt-1 text-xs text-[#b5afa2]">
+                  Tap to view IT111 &amp; IT112
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenFolder(null);
+                  navigate('Files');
+                }}
+                className="ios-card p-5 text-left hover:-translate-y-0.5 hover:border-[#8f5b06] dark:hover:border-[#eab347]"
+              >
+                <div className="font-mono text-xs font-medium text-[#575147] dark:text-[#a39d91]">My files</div>
+                <div className="mt-2 font-mono text-3xl font-semibold tracking-tight text-[#181715] dark:text-[#f0ece2]">
+                  {workspace.files.length}
+                </div>
+                <div className="mt-1 text-xs text-[#665f54] dark:text-[#8f897e]">Files stored on this device</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenSubject(null);
+                  navigate('Subjects');
+                }}
+                className="ios-card p-5 text-left hover:-translate-y-0.5 hover:border-[#8f5b06] dark:hover:border-[#eab347]"
+              >
+                <div className="font-mono text-xs font-medium text-[#575147] dark:text-[#a39d91]">Subjects</div>
+                <div className="mt-2 font-mono text-3xl font-semibold tracking-tight text-[#181715] dark:text-[#f0ece2]">
+                  {workspace.subjects.length}
+                </div>
+                <div className="mt-1 text-xs text-[#665f54] dark:text-[#8f897e]">Coursework spaces</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsTab('storage');
+                  navigate('Settings');
+                }}
+                className="ios-card p-5 text-left hover:-translate-y-0.5 hover:border-[#8f5b06] dark:hover:border-[#eab347]"
+              >
+                <div className="font-mono text-xs font-medium text-[#575147] dark:text-[#a39d91]">Storage used</div>
+                <div className="mt-2 font-mono text-3xl font-semibold tracking-tight text-[#8f5b06] dark:text-[#eab347]">
+                  {fmtSize(usedBytes)}
+                </div>
+                <div className="mt-1 text-xs text-[#665f54] dark:text-[#8f897e]">of 100 MB available</div>
+              </button>
+            </section>
+          </div>
+        )}
+
+        {section === 'Subjects' && (
+          <SubjectsView
+            subjects={workspace.subjects}
+            files={workspace.files}
+            openSubject={openSubject}
+            onSelectSubject={setOpenSubject}
+            onOpenSubjectModal={() => setModal({ type: 'subject' })}
+            onSubjectMenu={(id) => {
+              const target = workspace.subjects.find((s) => s.id === id);
+              setModal({
+                type: 'confirm',
+                title: `Remove ${target?.subject_name || 'subject'}?`,
+                message:
+                  'Files associated with this subject will remain in your workspace.',
+                confirmLabel: 'Remove subject',
+                    onConfirm: () => {
+                  const affectedFiles = target
+                    ? workspace.files.filter((f) => f.subject === target.subject_name)
+                    : [];
+                  const now = new Date().toISOString();
+                  updateWorkspace((prev) => ({
+                    ...prev,
+                    subjects: prev.subjects.filter((s) => s.id !== id),
+                    files: prev.files.map((f) =>
+                      target && f.subject === target.subject_name
+                        ? { ...f, subject: 'Personal workspace', updated_at: now }
+                        : f
+                    ),
+                  }));
+                  if (cloudUserRef.current) {
+                    const uid = cloudUserRef.current.uid;
+                    void deleteSubjectFromCloud(uid, id).catch(() => undefined);
+                    affectedFiles.forEach((f) => {
+                      void syncFileToCloud(uid, {
+                        ...f,
+                        subject: 'Personal workspace',
+                        updated_at: now,
+                      }).catch(() => undefined);
+                    });
+                  }
+                  setModal(null);
+                  showToast('Subject removed');
+                },
+              });
+            }}
+            onOpenCreateFile={(folder) =>
+              setModal({ type: 'file', folder: folder || 'Personal workspace' })
+            }
+            onUploadFiles={handleUploadFiles}
+            onOpenFile={handleOpenFile}
+            onFileMenu={(id) => setModal({ type: 'menu', id })}
+            onFileQuickActions={handleStartSelectFile}
+            selectedIds={selectedFileIds}
+            selectionMode={selectionMode}
+            onToggleSelectFile={handleToggleSelectFile}
+            onOpenDoneProjects={() => {
+              setSection('Files');
+              setOpenFolder('Done projects');
+            }}
+          />
+        )}
+
+        {section === 'Code Studio' && (
+          <CodeStudioView
+            files={workspace.files}
+            activeFileId={activeFileId}
+            editorText={editorText}
+            runOutput={runOutput}
+            onSelectFile={(id) => {
+              const f = workspace.files.find((x) => x.id === id);
+              if (f) {
+                setActiveFileId(f.id);
+                setEditorText(f.content || '');
+              }
+            }}
+            onChangeText={setEditorText}
+            onCreateFile={() =>
+              setModal({ type: 'file', folder: openFolder || openSubject || 'Personal workspace' })
+            }
+            onSaveEditor={handleSaveEditor}
+            onOpenSaveOptions={() => setModal({ type: 'save-options' })}
+            onRunCode={handleRunCode}
+            onDownloadFile={handleDownloadFile}
+            onToast={showToast}
+          />
+        )}
+
+        {section === 'Files' && (
+          <FilesView
+            files={workspace.files}
+            subjects={workspace.subjects}
+            folders={workspace.folders}
+            openFolder={openFolder}
+            search={search}
+            onOpenFolder={handleOpenFolder}
+            onOpenCreateFolder={() => setModal({ type: 'folder' })}
+            onRenameFolder={(id) => setModal({ type: 'rename-folder', id })}
+            onDeleteFolder={handleDeleteFolder}
+            onDownloadFolderZip={(name) => void handleDownloadFolderZip(name)}
+            onOpenCreateFile={(folder) =>
+              setModal({ type: 'file', folder: folder || 'Personal workspace' })
+            }
+            onUploadFiles={handleUploadFiles}
+            onOpenFile={handleOpenFile}
+            onMoveFile={(id) => setModal({ type: 'move', id })}
+            onRenameFile={(id) => setModal({ type: 'rename', id })}
+            onShareFile={(id) =>
+              requestSensitiveAction('prepare file sharing', () =>
+                setModal({ type: 'share', id })
+              )
+            }
+            onPropertiesFile={(id) => setModal({ type: 'properties', id })}
+            onDeleteFile={handleDeleteFile}
+            onFileMenu={(id) => setModal({ type: 'menu', id })}
+            onFileQuickActions={handleStartSelectFile}
+            onStartSelectMode={handleStartSelectMode}
+            selectedIds={selectedFileIds}
+            selectionMode={selectionMode}
+            onToggleSelectFile={handleToggleSelectFile}
+          />
+        )}
+
+        {section === 'Settings' && (
+          <SettingsView
+            activeTab={settingsTab}
+            user={workspace.user}
+            files={workspace.files}
+            subjectsCount={workspace.subjects.length}
+            activity={workspace.activity}
+            devices={workspace.devices}
+            theme={workspace.theme}
+            background={workspace.background}
+            dbReady={dbReady}
+            dbError={dbError}
+            persistentStorage={persistentStorage}
+            cloudUserEmail={cloudUser?.email || null}
+            cloudSyncing={cloudSyncing}
+            onSelectTab={setSettingsTab}
+            onOpenFile={handleOpenFile}
+            onFileQuickActions={handleStartSelectFile}
+            selectedIds={selectedFileIds}
+            selectionMode={selectionMode}
+            onToggleSelectFile={handleToggleSelectFile}
+            onSaveProfile={(updated: UserProfile) => {
+              const account = getLocalAccount();
+              if (account && updated.email) {
+                account.email = updated.email.trim().toLowerCase();
+                localStorage.setItem('fcm_local_account', JSON.stringify(account));
+              }
+              updateWorkspace((prev) => ({ ...prev, user: updated }));
+              if (cloudUserRef.current) {
+                void syncUserProfileToCloud(cloudUserRef.current.uid, updated, {
+                  theme: workspace.theme,
+                  background: workspace.background,
+                  fontSize: workspace.fontSize,
+                }).catch(() => undefined);
+              }
+              showToast('Profile saved');
+            }}
+            onUploadAvatar={(file) => {
+              if (!file.type.startsWith('image/')) {
+                showToast('Choose an image file');
+                return;
+              }
+              if (file.size > 2 * 1024 * 1024) {
+                showToast('Choose an image smaller than 2 MB');
+                return;
+              }
+              const reader = new FileReader();
+              reader.onload = () => {
+                if (typeof reader.result === 'string') {
+                  updateWorkspace((prev) => ({
+                    ...prev,
+                    user: { ...prev.user, avatar: reader.result as string },
+                  }));
+                  showToast('Profile picture updated');
+                }
+              };
+              reader.readAsDataURL(file);
+            }}
+            onSetTheme={(theme) => {
+              updateWorkspace((prev) => ({ ...prev, theme }));
+              if (cloudUserRef.current) {
+                void syncUserProfileToCloud(cloudUserRef.current.uid, workspace.user, {
+                  theme,
+                  background: workspace.background,
+                  fontSize: workspace.fontSize,
+                }).catch(() => undefined);
+              }
+            }}
+            onSetBackground={(background) => {
+              updateWorkspace((prev) => ({ ...prev, background }));
+              if (cloudUserRef.current) {
+                void syncUserProfileToCloud(cloudUserRef.current.uid, workspace.user, {
+                  theme: workspace.theme,
+                  background,
+                  fontSize: workspace.fontSize,
+                }).catch(() => undefined);
+              }
+              showToast('Background preference updated');
+            }}
+            onRequestPersistentStorage={async () => {
+              try {
+                if (!navigator.storage?.persist) {
+                  showToast('Persistent storage is not supported in this browser');
+                  return;
+                }
+                const granted = await navigator.storage.persist();
+                setPersistentStorage(granted);
+                showToast(
+                  granted
+                    ? 'Browser storage persistence enabled'
+                    : 'Browser did not grant persistent storage'
+                );
+              } catch {
+                showToast('Could not update storage settings');
+              }
+            }}
+            onExportData={handleExportData}
+            onImportBackup={handleImportBackup}
+            onConnectGoogleCloud={async () => {
+              const err = await handleGoogleSignIn();
+              if (err) showToast(err);
+            }}
+            onDisconnectGoogleCloud={handleDisconnectGoogleCloud}
+            onConfirmDeleteAccount={handleConfirmDeleteAccount}
+            onOpenSecretFolder={() => {
+              setSection('Files');
+              handleOpenFolder('Secret folder');
+            }}
+            onConnectDevice={(device: DeviceConnection) => {
+              updateWorkspace((prev) => ({
+                ...prev,
+                devices: [...prev.devices, device],
+              }));
+              showToast('Device connection saved');
+            }}
+            onImportDeviceFiles={(picked, platform) => {
+              void handleUploadFiles(picked, `Imported (${platform})`);
+            }}
+            onToast={showToast}
+          />
+        )}
+
+        <footer className="ios-line mt-12 border-t pb-6 pt-5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+          Studyspace · File Code Manager · Built for students · Open Menu → Credits to view team contributions
+        </footer>
+      </main>
+
+      <SelectionActionBar
+        open={selectionMode}
+        selectedCount={selectedFiles.length}
+        deletableCount={selectedDeletableCount}
+        lockedCount={selectedLockedCount}
+        allVisibleSelected={allVisibleSelected}
+        canToggleAll={visibleSelectableIds.length > 0}
+        onToggleSelectAll={() => {
+          if (allVisibleSelected) {
+            clearSelection();
+          } else {
+            setSelectedFileIds(visibleSelectableIds);
+          }
+        }}
+        onDownload={() => handleDownloadSelectedFiles(selectedFileIds)}
+        onTransfer={() => setModal({ type: 'batch-move', ids: selectedFileIds })}
+        onDelete={() => handleDeleteSelectedFiles(selectedFileIds)}
+        onMoreSingle={
+          selectedFiles.length === 1
+            ? () => {
+                const id = selectedFiles[0].id;
+                clearSelection();
+                setModal({ type: 'menu', id });
+              }
+            : undefined
+        }
+        onCancel={clearSelection}
+      />
+
+      <OfflineIndicator />
+
+      {toastMsg && (
+        <div
+          className={`ios-card fixed right-6 z-50 flex items-center gap-2 px-4 py-2.5 text-sm font-semibold ${
+            selectionMode ? 'bottom-28 sm:bottom-24' : 'bottom-6'
+          }`}
+        >
+          <Check className="h-4 w-4 text-[#8f5b06] dark:text-[#eab347]" />
+          <span>{toastMsg}</span>
+        </div>
+      )}
+
+      <ModalLayer
+        modal={modal}
+        files={workspace.files}
+        subjects={workspace.subjects}
+        folders={workspace.folders}
+        runOutput={runOutput}
+        onClose={() => setModal(null)}
+        onToast={showToast}
+        onCreateFolder={handleCreateFolder}
+        onRenameFolder={handleRenameFolder}
+        onCreateSubject={handleCreateSubject}
+        onCreateFile={handleCreateFile}
+        onUploadFiles={(picked, dest) => {
+          void handleUploadFiles(picked, dest);
+        }}
+        onRenameFile={handleRenameFile}
+        onMoveFile={handleMoveFile}
+        onBatchMoveFiles={handleBatchMoveFiles}
+        onOpenFile={handleOpenFile}
+        onOpenInCodeStudio={handleOpenInCodeStudio}
+        onUpdateFileContent={handleUpdateFileContent}
+        onSaveFile={handleSaveFile}
+        onDownloadFile={handleDownloadFile}
+        onShareFileWithDevice={handleShareWithDevice}
+        onCopyFileDetails={handleCopyFileDetails}
+        onDeleteFile={handleDeleteFile}
+        onSaveEditor={handleSaveEditor}
+        onSaveToDevice={() => {
+          handleSaveEditor();
+          if (activeFileId) handleDownloadFile(activeFileId);
+        }}
+        onSaveToFolder={() => {
+          void handleSaveToFolder();
+        }}
+        onVerifySensitive={handleVerifySensitive}
+        onCancelSensitive={() => {
+          pendingSensitiveRef.current = null;
+          setModal(null);
+        }}
+        onSwitchToMenuAction={(next) => setModal(next)}
+        onOpenSubject={(subjectName) => {
+          setSection('Subjects');
+          setOpenSubject(subjectName);
+        }}
+      />
+    </div>
+  );
+}
