@@ -1,0 +1,21 @@
+/******************************************************************************
+
+Welcome to GDB Online.
+GDB online is an online compiler and debugger tool for C, C++, Python, Java, PHP, Ruby, Perl,
+C#, OCaml, VB, Swift, Pascal, Fortran, Haskell, Objective-C, Assembly, HTML, CSS, JS, SQLite, Prolog.
+Code, Compile, Run and Debug online from anywhere in world.
+
+*******************************************************************************/
+// Online C compiler (editor)
+// Write and run c online using this editor.
+
+#include <stdio.h>
+
+int main() {
+    int ctr = 0;
+    while (ctr < 10) {
+        printf("hello world\n");
+        ctr++;
+    }
+    return 0;
+}

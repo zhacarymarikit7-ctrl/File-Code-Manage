@@ -1,4 +1,9 @@
 import type { Subject, WorkspaceFile } from '../types/workspace';
+import janomechPdfUrl from '../assets/it111/Group_4_JANOMECH_Style.pdf?url';
+import lmsBriefPdfUrl from '../assets/it111/IT111_Assessment_2_LMS_Brief.pdf?url';
+import module5PdfUrl from '../assets/it111/Module_5_Group_4_Communication.pdf?url';
+import cybersafePdfUrl from '../assets/it111/Cybersafe_Student_Guide.pdf?url';
+import sdgActivityPdfUrl from '../assets/it111/Group_4_SDG_Activity.pdf?url';
 
 const PORTAL_STYLE_RE = /<style\b[^>]*data-portal-css=["']true["'][^>]*>([\s\S]*?)<\/style>/i;
 const ANY_STYLE_RE = /<style\b[^>]*>([\s\S]*?)<\/style>/i;
@@ -947,7 +952,7 @@ const FIRST_WEBPAGE_HTML = `<!DOCTYPE html>
 </html>`;
 
 // ---------------------------------------------------------------------------
-// Extracted Text for the 4 Canonical IT111 PDF Reports / Documents
+// Extracted Text for the 5 Canonical IT111 PDF Reports / Documents
 // ---------------------------------------------------------------------------
 
 const PDF_JANOMECH_STYLE_TEXT = `Group 4 (JANOMECH) - CYBERSAFE STUDENT GUIDE
@@ -1189,8 +1194,118 @@ Get Safe Online — Safe Internet Use
 
 IT111 – Introduction to Computing – Zhacary Isik Marikit`;
 
+const PDF_SDG_ACTIVITY_TEXT = `IT111 — INTRODUCTION TO COMPUTING • MODULE 8 (WEEK 15–18)
+Human-Centered Computing & Design Thinking
+Extracting the "Real" Problem through Sense and Empathize — Activity Workbook
+
+Group / Student Name(s): Janiel A. Abastas, Jino Redoblado, Zachary Marikit, James Boniao (Group 4)
+Section: BSIT-1D
+Date: 12/17/2026
+
+Module Focus
+Meaningful IT solutions begin by understanding real problems and the people affected by them. In this module, you will focus on the first two Design Thinking phases: SENSE and EMPATHIZE.
+
+1. Design Thinking Framework for IT111
+- SENSE (Extracting the "Real" Problem): Observe and notice what is happening. Main Question: What is happening?
+- EMPATHIZE (Extracting the "Real" Problem): Understand the people experiencing the problem. Main Question: What is this experience like for the user?
+- IDEATE (Innovating the Solution): Generate possible ways to respond. Main Question: What possible solutions could help?
+- PROTOTYPE (Innovating the Solution): Create a simple version that can be explored or tested. Main Question: How can we make the idea visible or testable?
+
+2. Intended Learning Outcomes & Culminating Workflow
+At the end of this module, you should be able to identify users affected by a computing-related issue, analyze it ethically, prepare an empathy map, evaluate a simple IT idea using user-centered criteria, and present your analysis.
+1. Choose an SDG Area — Select an SDG connected to a real, observable issue.
+2. SENSE the Problem — Observe the setting, record facts, and separate observations from assumptions.
+3. Users & Stakeholders — Identify primary users, secondary users, and other affected stakeholders.
+4. Ethical Analysis — Examine privacy, security, fairness, accessibility, inclusion, consent, harm, and environment.
+5. EMPATHIZE — Conduct simple interviews, conversations, or observations with permission.
+6. Empathy Map — Organize findings into Says, Thinks, Does, Feels, Needs, and Pains/Difficulties.
+7. Problem Statement — Write one clear, evidence-based, user-centered problem statement.
+8. Simple IT Idea — Propose one preliminary IT-enabled response (no full system build required).
+9. Evaluate the Idea — Check the idea using user-centered criteria and SDG alignment.
+10. Present Analysis — Share your problem, evidence, empathy findings, idea, and evaluation.
+
+3. Student Worksheet 1: SDG and Sense Problem Identification
+- Selected SDG: SDG 12 — Responsible Consumption and Production
+- Setting / Location: School cafeteria, covered walkways, and adjacent waste-collection stations during peak morning and lunch break periods.
+- Observed Issue: Recyclable plastics, paper food containers, and biodegradable leftovers are frequently mixed inside the same waste bins despite labeled segregation stations.
+- Evidence that the issue exists: During three 30-minute break observations, we counted 24 instances of mixed waste in single bins, saw students hesitate for 5 to 12 seconds before tossing items quickly, and noted utility staff manually re-sorting bins at the collection point.
+- Who appears to be affected? Students buying snacks and packed meals, campus utility and maintenance personnel, school sustainability coordinators, and nearby community waste collectors.
+- Area of computing impact: People / Organization / Society / Culture / Environment
+- Why is the issue worth understanding? Improper segregation contaminates recyclable materials, increases manual sorting workload and exposure to unsegregated waste for utility workers, and creates avoidable waste volume.
+
+4. Student Worksheet 2: Observation vs. Assumption
+- Observed: Several students rinsed or half-emptied plastic cups and drinks before walking past the bins, then dropped cups into the general bin.
+  What We Think It Might Mean: Students may be unsure whether rinsed or partially soiled plastics count as recyclable or residual waste.
+  What We Still Need to Verify: Ask students directly why they chose that bin and which items cause the most confusion.
+- Observed: Utility workers spent extra time separating food scraps and wet wrappers from dry recyclables at the end of break periods.
+  What We Think It Might Mean: Mixed bins slow down collection rounds and increase health and sanitation risks during sorting.
+  What We Still Need to Verify: Confirm with utility staff how often contamination occurs and which bin streams fail most often.
+- Observed: Students holding books, trays, and phones made split-second bin choices while queues formed behind them.
+  What We Think It Might Mean: Time pressure and crowded walkways may discourage reading long text labels on bins.
+  What We Still Need to Verify: Check whether visual icons, clearer placement, or quick reference guides help users decide faster.
+
+5. Student Worksheet 3: User and Stakeholder Identification
+- Primary User(s): Students (and occasional campus visitors) disposing of packaging, bottles, and food waste during breaks. Affected: They make quick disposal decisions under time pressure and face unclear categories for mixed or food-soiled packaging.
+- Secondary User(s): Campus utility/janitorial staff and student environmental officers who manage bins and share segregation guidance. Affected: They check bin conditions, maintain signage, respond to overflow/contamination, and coordinate proper waste handling.
+- Other Stakeholder(s): School administration, local barangay/municipal waste management, and surrounding community environment. Affected: Affected by total waste volume, recycling recovery rates, sanitation conditions, and compliance with local waste rules.
+
+6. Student Worksheet 4: Ethical Issue Analysis
+- Privacy: Relevant (low risk): A simple information or lookup tool does not need names, student IDs, or personal tracking to help users classify waste.
+- Security: Relevant: Even a lightweight web guide or reporting form should avoid exposed admin credentials or unvalidated public inputs that could be defaced or abused.
+- Fairness: Relevant: Solutions should not blame individual students or utility workers unfairly for system-wide labeling or bin-placement gaps.
+- Accessibility: Highly relevant: Many students use older smartphones, low mobile data, or rely on quick visual cues; text-heavy or data-heavy pages would fail in crowded areas.
+- Inclusion: Relevant: Users with varying familiarity with local waste rules or visual clarity needs must still find clear, easy-to-read guidance without jargon.
+- Consent: Relevant: During Sense and Empathize, participants must be asked permission before brief interviews or notes, and responses must stay anonymous.
+- Possible Harm: Relevant: Misleading classification advice could increase contamination, and shaming people publicly over mistakes causes unnecessary embarrassment.
+- Environmental Responsibility: Core to the issue: Any digital idea should consume minimal energy and data rather than adding unnecessary hardware or heavy processing.
+
+7. Student Worksheet 5: Empathy Map
+- SAYS: "Sometimes I am not sure if a plastic cup with a little drink left goes in recyclables or trash." / "When the bell is about to ring, I just throw it in fast so I am not late."
+- THINKS: "I want to do the right thing, but I do not want to hold up the line or guess wrong." / "Utility staff probably have a hard time fixing mixed bags later."
+- DOES: Pauses briefly in front of bins, looks at packaging or bin tops, sometimes chooses the nearest open bin when carrying books or trays, or asks a classmate nearby.
+- FEELS: Mildly rushed, uncertain or hesitant on ambiguous items, and occasionally guilty when unsure if the choice was right.
+- NEEDS: Fast, unambiguous examples of common local items (especially tricky food/drink containers) and clear bin cues that work in seconds.
+- PAINS / DIFFICULTIES: Ambiguous packaging (e.g., coated paper, dirty plastics), time crunch between classes, inconsistent bin setups, and extra sorting labor for staff.
+
+8. Student Worksheet 6: User-Centered Problem Statement
+Students disposing of snacks and meal packaging during busy break periods experience difficulty choosing the correct waste bin because ambiguous item rules and rushed transitions make quick classification unclear without clear, immediate examples. This affects waste segregation accuracy on campus and increases manual sorting work for utility personnel.
+
+9. Student Worksheet 7: Simple IT Idea & User-Centered Evaluation
+- Proposed IT Idea: Quick-Scan Campus Waste Guide
+- Short Description: A lightweight, mobile-friendly web lookup page with a searchable/tappable common-items list and clear "Where Does It Go?" visual examples, paired with physical bin labels so users can check rules in seconds.
+- Evidence from Sense / Empathize: Observations showed hesitation at bins during busy breaks and mixed waste in single bins, while student feedback highlighted uncertainty over tricky items like drink cups and time pressure before class.
+- Relevance: Yes — Directly addresses confusion over which bin to use for common campus items observed during break periods.
+- User Need: Yes — Responds to users' need for fast, clear guidance on ambiguous packaging without slowing down during busy breaks.
+- Usability: Yes — Uses simple categories, short labels, and clear examples that a student can check in a few seconds.
+- Accessibility: Partly — Works on basic mobile browsers with light data, though users without a phone or signal still need physical bin cues alongside it.
+- Inclusivity: Yes — Plain language and visual item examples support first-time visitors, newcomers, and users with varying familiarity with waste rules.
+- Ethics: Yes — Requires no personal data or user shaming, respects privacy, and avoids heavy environmental resource use.
+- Feasibility: Yes — Can be built as a simple static information page with curated campus item examples without complex backend infrastructure.
+- SDG Contribution: Yes — Supports SDG 12 by helping reduce cross-contamination and improving cleaner separation of recyclables and waste.
+
+10. Final Presentation Guide & Assessment Rubric (50 Points)
+Presentation Checklist: Cover your selected SDG and setting, observed issue and evidence, primary users and stakeholders, ethical considerations, Empathize findings and Empathy Map highlights, final problem statement, simple IT idea, evaluation results, and key lessons on designing with empathy.
+- Sense & Problem Evidence: 10 pts
+- Users & Ethical Analysis: 10 pts
+- Empathy Work: 12 pts
+- Problem Statement & IT Idea: 8 pts
+- User-Centered Evaluation: 5 pts
+- Presentation & Team Understanding: 5 pts
+
+11. Learning Check
+1. Why should IT professionals understand the impact of computing on people and society? Technology shapes daily routines, access, fairness, and the environment; understanding real human and social effects helps IT professionals create useful solutions and avoid unintended harm.
+2. What is the difference between an observation and an assumption? An observation is what you actually see, hear, or count in a real setting, whereas an assumption is an interpretation or guess that still needs evidence to verify.
+3. What is the main purpose of the Sense phase? To observe real situations, gather factual evidence of difficulties, identify who is affected, and connect the issue to impact areas and an SDG before solving.
+4. What is the main purpose of the Empathize phase? To learn directly from affected people—through observation or short conversations—about their actual experiences, feelings, barriers, and needs rather than guessing.
+5. Why should an empathy map be based on actual information from users? Basing the map on real observations and user statements keeps decisions grounded in evidence and prevents building solutions around designer assumptions.
+6. Who are primary users, secondary users, and stakeholders? Primary users directly interact with the solution; secondary users support it, use it occasionally, or receive information from it; other stakeholders are affected by its outcomes or context even without direct use.
+7. Why should privacy, accessibility, fairness, and possible harm be considered before proposing an IT solution? Checking these early protects user dignity and data, prevents excluding people with different devices or skills, avoids unfair burdens, and reduces potential harm.
+8. What makes a problem statement user-centered? It clearly names the affected user group, the specific difficulty in context, the evidence-backed barrier or need, and the consequence—without prescribing a specific technology first.
+9. Why is a simple solution based on real user needs sometimes better than an advanced solution based on assumptions? A simple, evidence-backed idea directly addresses actual barriers with fewer moving parts, lower cost, and higher usability, whereas an advanced idea built on assumptions may solve the wrong problem.
+10. How can an IT idea contribute to an SDG while still remaining focused on the user? By helping users overcome a real everyday barrier—such as providing clear, fast guidance on waste sorting—in a way that is practical and accessible for them while advancing the goal (such as SDG 12).`;
+
 // ---------------------------------------------------------------------------
-// Canonical IT111 Built-in Files (3 Combined Portals + 4 PDF Reports)
+// Canonical IT111 Built-in Files (3 Combined Portals + 5 PDF Reports)
 // ---------------------------------------------------------------------------
 
 const COMMTECH_COMBINED = combinePortalHtml(COMMTECH_HTML, COMMTECH_CSS);
@@ -1268,7 +1383,7 @@ export const IT111_BUILT_IN_FILES: WorkspaceFile[] = [
     mime_type: 'application/pdf',
     source_device: 'Built-in Attachment',
     isBuiltIn: true,
-    assetUrl: '/assets/aistudio/Group_4_JANOMECH_Style_bb840055.pdf',
+    assetUrl: janomechPdfUrl,
     content: PDF_JANOMECH_STYLE_TEXT,
     created_at: '2026-09-14T07:50:00.000Z',
     updated_at: '2026-09-14T07:50:00.000Z',
@@ -1283,7 +1398,7 @@ export const IT111_BUILT_IN_FILES: WorkspaceFile[] = [
     mime_type: 'application/pdf',
     source_device: 'Built-in Attachment',
     isBuiltIn: true,
-    assetUrl: '/assets/aistudio/A2W2_LMS_Brief_ffe964de.pdf',
+    assetUrl: lmsBriefPdfUrl,
     content: PDF_LMS_BRIEF_TEXT,
     created_at: '2026-09-04T08:00:00.000Z',
     updated_at: '2026-09-04T08:00:00.000Z',
@@ -1298,7 +1413,7 @@ export const IT111_BUILT_IN_FILES: WorkspaceFile[] = [
     mime_type: 'application/pdf',
     source_device: 'Built-in Attachment',
     isBuiltIn: true,
-    assetUrl: '/assets/aistudio/Module_5_Group_4_Communication.pdf',
+    assetUrl: module5PdfUrl,
     content: PDF_MODULE_5_TEXT,
     created_at: '2026-09-16T08:00:00.000Z',
     updated_at: '2026-09-16T08:00:00.000Z',
@@ -1313,10 +1428,26 @@ export const IT111_BUILT_IN_FILES: WorkspaceFile[] = [
     mime_type: 'application/pdf',
     source_device: 'Built-in Attachment',
     isBuiltIn: true,
-    assetUrl: '/assets/aistudio/Cybersafe_Student_Guide_4ae6ef84.pdf',
+    assetUrl: cybersafePdfUrl,
     content: PDF_CYBERSAFE_GUIDE_TEXT,
     created_at: '2026-09-14T07:45:00.000Z',
     updated_at: '2026-09-14T07:45:00.000Z',
+  },
+  {
+    id: 218,
+    file_name: 'Group_4_SDG_Activity.pdf',
+    file_type: 'pdf',
+    language: 'plaintext',
+    subject: 'IT111',
+    file_size: 233344,
+    mime_type: 'application/pdf',
+    source_device: 'Built-in Attachment',
+    isBuiltIn: true,
+    isReadOnly: true,
+    assetUrl: sdgActivityPdfUrl,
+    content: PDF_SDG_ACTIVITY_TEXT,
+    created_at: '2026-12-17T08:00:00.000Z',
+    updated_at: '2026-12-17T08:00:00.000Z',
   },
 ];
 
@@ -1402,10 +1533,12 @@ export function ensureCoreSubjects(rawSubjects: Subject[]): Subject[] {
 export function reconcileBuiltInFiles(
   rawFiles: WorkspaceFile[],
   it112BuiltIns: WorkspaceFile[],
-  deletedBuiltInIds: number[] = []
+  deletedBuiltInIds: number[] = [],
+  extraLockedBuiltIns: WorkspaceFile[] = []
 ): { files: WorkspaceFile[]; changed: boolean } {
   const input = Array.isArray(rawFiles) ? rawFiles : [];
-  const lockedIds = new Set<number>(IT111_BUILT_IN_FILES.map((f) => f.id));
+  const allLockedBuiltIns = [...IT111_BUILT_IN_FILES, ...extraLockedBuiltIns];
+  const lockedIds = new Set<number>(allLockedBuiltIns.map((f) => f.id));
   const deletedSet = new Set(
     Array.isArray(deletedBuiltInIds)
       ? deletedBuiltInIds.filter(
@@ -1413,12 +1546,15 @@ export function reconcileBuiltInFiles(
         )
       : []
   );
-  const canonicalBuiltIns = [...IT111_BUILT_IN_FILES, ...it112BuiltIns];
+  const canonicalBuiltIns = [...allLockedBuiltIns, ...it112BuiltIns];
   const canonicalById = new Map<number, WorkspaceFile>(
     canonicalBuiltIns.map((f) => [f.id, f])
   );
   const canonicalIt111Names = new Set(
     IT111_BUILT_IN_FILES.map((f) => f.file_name.toLowerCase())
+  );
+  const canonicalExtraLockedNames = new Set(
+    extraLockedBuiltIns.map((f) => `${f.subject.toLowerCase()}::${f.file_name.toLowerCase()}`)
   );
 
   let changed = false;
@@ -1462,6 +1598,14 @@ export function reconcileBuiltInFiles(
       changed = true;
       continue;
     }
+    if (
+      !canonicalById.has(file.id) &&
+      canonicalExtraLockedNames.has(`${(file.subject || '').toLowerCase()}::${lowerName}`) &&
+      (file.isBuiltIn || file.isReadOnly || file.source_device === 'Built-in Activity' || file.id < 1000)
+    ) {
+      changed = true;
+      continue;
+    }
 
     if (canonicalById.has(file.id)) {
       if (deletedSet.has(file.id)) {
@@ -1491,10 +1635,34 @@ export function reconcileBuiltInFiles(
     .filter((canonical) => !deletedSet.has(canonical.id))
     .map((canonical) => {
       const isLocked = lockedIds.has(canonical.id);
+      const isReadOnly = Boolean(isLocked && canonical.isReadOnly);
       const existing = existingBuiltInById.get(canonical.id);
       if (!existing) {
         changed = true;
-        return { ...canonical, isBuiltIn: isLocked };
+        return { ...canonical, isBuiltIn: isLocked, ...(isReadOnly ? { isReadOnly: true } : {}) };
+      }
+
+      if (isReadOnly) {
+        const mergedReadOnly: WorkspaceFile = {
+          ...canonical,
+          isBuiltIn: true,
+          isReadOnly: true,
+        };
+        if (
+          existing.file_name !== mergedReadOnly.file_name ||
+          existing.content !== mergedReadOnly.content ||
+          existing.subject !== mergedReadOnly.subject ||
+          existing.file_type !== mergedReadOnly.file_type ||
+          existing.language !== mergedReadOnly.language ||
+          existing.file_size !== mergedReadOnly.file_size ||
+          existing.mime_type !== mergedReadOnly.mime_type ||
+          existing.assetUrl !== mergedReadOnly.assetUrl ||
+          !existing.isBuiltIn ||
+          !existing.isReadOnly
+        ) {
+          changed = true;
+        }
+        return mergedReadOnly;
       }
 
       const preservedContent =
@@ -1512,8 +1680,9 @@ export function reconcileBuiltInFiles(
             : existing.file_size || canonical.file_size,
         created_at: existing.created_at || canonical.created_at,
         updated_at: existing.updated_at || canonical.updated_at,
-        // Keep submitted IT111 files locked in IT111; keep generated IT112 starter files unlocked and movable
+        // Keep submitted locked files in their built-in folder; keep generated IT112 starter files unlocked and movable
         isBuiltIn: isLocked,
+        isReadOnly: false,
         subject: isLocked ? canonical.subject : existing.subject || canonical.subject,
         file_type: canonical.file_type,
         language: canonical.language,
@@ -1529,6 +1698,7 @@ export function reconcileBuiltInFiles(
       if (
         existing.subject !== merged.subject ||
         Boolean(existing.isBuiltIn) !== isLocked ||
+        Boolean(existing.isReadOnly) !== false ||
         existing.assetUrl !== merged.assetUrl ||
         existing.isPortal !== merged.isPortal ||
         existing.portalTitle !== merged.portalTitle ||
@@ -1541,7 +1711,7 @@ export function reconcileBuiltInFiles(
       return merged;
     });
 
-  // Preserve non-built-in user files plus freshly hydrated IT111 (locked) & IT112 (unlocked) files
+  // Preserve non-built-in user files plus freshly hydrated locked & starter built-in files
   const files = [...userFiles, ...hydratedBuiltIns];
   if (files.length !== input.length) {
     changed = true;

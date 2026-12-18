@@ -6,6 +6,7 @@ import {
   FolderInput,
   Globe,
   Layers,
+  Lock,
   Monitor,
   Play,
   Plus,
@@ -60,6 +61,7 @@ export function WebStudioModal({
   onDownloadFile,
   onToast,
 }: WebStudioModalProps) {
+  const isReadOnly = Boolean(file.isReadOnly);
   const initialSplit = useMemo(() => splitPortalHtml(file.content || ''), [file.id, file.content]);
   const linkedCssFile = useMemo(
     () =>
@@ -101,6 +103,7 @@ export function WebStudioModal({
   );
 
   const isDirty = useMemo(() => {
+    if (isReadOnly) return false;
     if (useEmbeddedCss) {
       return previewSrcDoc !== (file.content || '');
     }
@@ -108,6 +111,7 @@ export function WebStudioModal({
     const cssChanged = linkedCssFile ? cssContent !== (linkedCssFile.content || '') : false;
     return htmlChanged || cssChanged;
   }, [
+    isReadOnly,
     useEmbeddedCss,
     previewSrcDoc,
     file.content,
@@ -118,6 +122,10 @@ export function WebStudioModal({
   ]);
 
   const handleSave = () => {
+    if (file.isReadOnly) {
+      onToast(`"${file.file_name}" is a locked built-in file and cannot be changed or updated.`);
+      return;
+    }
     if (useEmbeddedCss || !linkedCssFile) {
       const combined = combinePortalHtml(htmlContent, cssContent);
       onUpdateContent(file.id, combined);
@@ -130,6 +138,10 @@ export function WebStudioModal({
   };
 
   const handleCombineIntoPortal = () => {
+    if (file.isReadOnly) {
+      onToast(`"${file.file_name}" is a locked built-in file and cannot be changed or updated.`);
+      return;
+    }
     const cleanedHtml = linkedCssFile
       ? stripStylesheetLink(htmlContent, linkedCssFile.file_name)
       : htmlContent;
@@ -143,6 +155,7 @@ export function WebStudioModal({
   };
 
   const handleAddFeatureTemplate = (type: 'card' | 'gallery' | 'nav' | 'footer') => {
+    if (isReadOnly) return;
     let snippet = '';
     if (type === 'card') {
       snippet =
@@ -182,8 +195,9 @@ export function WebStudioModal({
               <h2 className="truncate font-display text-base font-bold text-[#f2eee4] sm:text-lg">
                 {headingTitle}
               </h2>
-              <span className="whitespace-nowrap font-mono text-xs font-medium text-[#eab347]">
-                Web Studio{isDirty ? ' · Unsaved' : ''}
+              <span className="inline-flex items-center gap-1 whitespace-nowrap font-mono text-xs font-medium text-[#eab347]">
+                {isReadOnly && <Lock className="h-3 w-3" />}
+                <span>Web Studio{isReadOnly ? ' · Read-only' : isDirty ? ' · Unsaved' : ''}</span>
               </span>
             </div>
             <div className="mt-0.5 truncate font-mono text-[11px] text-[#a39d91]">
@@ -233,7 +247,7 @@ export function WebStudioModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 border-l border-[#2a2e37] pl-2">
-            {linkedCssFile && !useEmbeddedCss && (
+            {!isReadOnly && linkedCssFile && !useEmbeddedCss && (
               <button
                 type="button"
                 onClick={handleCombineIntoPortal}
@@ -243,29 +257,33 @@ export function WebStudioModal({
                 <span>Combine CSS into Portal</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={handleSave}
-              className="retro-btn-amber px-3.5 py-2 text-xs"
-            >
-              <Save className="h-3.5 w-3.5" />
-              <span>Save</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onRenameFile(file.id)}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#323640] bg-[#202329] px-3 py-2 text-xs font-semibold text-[#e6e1d6] shadow-[0_2px_0_#08090b] transition hover:border-[#eab347]/60 hover:bg-[#272b33]"
-            >
-              <Edit3 className="h-3.5 w-3.5" />
-              <span>Rename</span>
-            </button>
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={handleSave}
+                className="retro-btn-amber px-3.5 py-2 text-xs"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>Save</span>
+              </button>
+            )}
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={() => onRenameFile(file.id)}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#323640] bg-[#202329] px-3 py-2 text-xs font-semibold text-[#e6e1d6] shadow-[0_2px_0_#08090b] transition hover:border-[#eab347]/60 hover:bg-[#272b33]"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                <span>Rename</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onMoveFile(file.id)}
               className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#323640] bg-[#202329] px-3 py-2 text-xs font-semibold text-[#e6e1d6] shadow-[0_2px_0_#08090b] transition hover:border-[#eab347]/60 hover:bg-[#272b33]"
             >
               <FolderInput className="h-3.5 w-3.5" />
-              <span>Move</span>
+              <span>{file.isBuiltIn ? 'Copy' : 'Move'}</span>
             </button>
             <button
               type="button"
@@ -288,7 +306,7 @@ export function WebStudioModal({
       </div>
 
       {/* Add Feature Toolbar (HTML tab) */}
-      {activeTab === 'html' && (
+      {activeTab === 'html' && !isReadOnly && (
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#2c3039] bg-[#16181d] px-4 py-2 text-xs text-[#d7d2c7]">
           <span className="font-mono text-[11px] font-semibold text-[#eab347]">Insert block:</span>
           <button
@@ -404,8 +422,11 @@ export function WebStudioModal({
             </div>
             <textarea
               aria-label={`HTML source for ${file.file_name}`}
+              readOnly={isReadOnly}
               value={htmlContent}
-              onChange={(e) => setHtmlContent(e.target.value)}
+              onChange={(e) => {
+                if (!isReadOnly) setHtmlContent(e.target.value);
+              }}
               spellCheck={false}
               placeholder="Edit HTML code here..."
               className="retro-screen font-mono flex-1 resize-none border-0 p-4 text-xs leading-6 text-[#f0eadc] caret-[#eab347] outline-none sm:p-5"
@@ -426,8 +447,11 @@ export function WebStudioModal({
             </div>
             <textarea
               aria-label={`CSS stylesheet for ${file.file_name}`}
+              readOnly={isReadOnly}
               value={cssContent}
-              onChange={(e) => setCssContent(e.target.value)}
+              onChange={(e) => {
+                if (!isReadOnly) setCssContent(e.target.value);
+              }}
               spellCheck={false}
               placeholder="Edit CSS stylesheet rules here..."
               className="retro-screen font-mono flex-1 resize-none border-0 p-4 text-xs leading-6 text-[#f0eadc] caret-[#eab347] outline-none sm:p-5"

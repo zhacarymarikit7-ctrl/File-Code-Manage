@@ -10,6 +10,8 @@ export type SettingsTab =
   | 'bridge';
 
 export type FileCategory = 'code' | 'web' | 'pdf' | 'docx' | 'image' | 'png' | 'file';
+export type SeasonalThemeId = 'classic' | 'auto' | 'spring' | 'summer' | 'autumn' | 'winter';
+export type FileSortMode = 'locked-asc' | 'name-asc' | 'name-desc' | 'newest' | 'size-desc';
 
 export interface WorkspaceFile {
   id: number;
@@ -24,6 +26,7 @@ export interface WorkspaceFile {
   created_at?: string;
   updated_at?: string;
   isBuiltIn?: boolean;
+  isReadOnly?: boolean;
   assetUrl?: string;
   isPortal?: boolean;
   portalTitle?: string;
@@ -85,6 +88,7 @@ export interface WorkspaceData {
   devices: DeviceConnection[];
   folders: CustomFolder[];
   theme: 'light' | 'dark';
+  seasonalTheme?: SeasonalThemeId;
   background: '' | 'Subtle Dot Matrix';
   fontSize: number;
 }
@@ -112,6 +116,7 @@ export type ModalState =
   | { type: 'web-studio'; id: number }
   | { type: 'image'; id: number }
   | { type: 'properties'; id: number }
+  | { type: 'convert-txt'; id: number }
   | { type: 'save-options' }
   | { type: 'it-folder' }
   | { type: 'credits' }

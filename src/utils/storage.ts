@@ -1,5 +1,7 @@
 import type { LocalAccountRecord, Subject, WorkspaceData, WorkspaceFile } from '../types/workspace';
 import { ensureCoreSubjects, IT111_BUILT_IN_FILES, reconcileBuiltInFiles } from './it111Portals';
+import { IT112_LOCKED_BUILT_IN_FILES } from './it112Activities';
+import { isValidSeasonalTheme } from './seasonalThemes';
 
 export { ensureCoreSubjects };
 
@@ -96,6 +98,7 @@ export const REMOVABLE_BUILT_IN_IDS = new Set<number>(IT112_BUILT_IN_FILES.map((
 export const SAMPLE_FILES: WorkspaceFile[] = [
   ...STARTER_SAMPLE_FILES,
   ...IT112_BUILT_IN_FILES,
+  ...IT112_LOCKED_BUILT_IN_FILES,
   ...IT111_BUILT_IN_FILES,
 ];
 
@@ -106,7 +109,12 @@ export function reconcileBuiltInWorkspaceFiles(
   files: WorkspaceFile[];
   changed: boolean;
 } {
-  return reconcileBuiltInFiles(rawFiles, IT112_BUILT_IN_FILES, deletedBuiltInIds);
+  return reconcileBuiltInFiles(
+    rawFiles,
+    IT112_BUILT_IN_FILES,
+    deletedBuiltInIds,
+    IT112_LOCKED_BUILT_IN_FILES
+  );
 }
 
 export const DEFAULT_SUBJECTS: Subject[] = [
@@ -166,6 +174,7 @@ export const DEFAULT_WORKSPACE: WorkspaceData = {
   devices: [],
   folders: [],
   theme: 'light',
+  seasonalTheme: 'classic',
   background: '',
   fontSize: 15,
 };
@@ -240,6 +249,10 @@ export function loadLegacyWorkspace(): WorkspaceData {
     devices: parseLocal('campus_devices', []),
     folders: parseLocal('campus_folders', []),
     theme: parseLocal<string>('campus_theme', 'light') === 'dark' ? 'dark' : 'light',
+    seasonalTheme: (() => {
+      const saved = parseLocal<string>('campus_seasonal_theme', 'classic');
+      return isValidSeasonalTheme(saved) ? saved : 'classic';
+    })(),
     background:
       parseLocal<string>('campus_background', '') === 'Subtle Dot Matrix'
         ? 'Subtle Dot Matrix'
@@ -264,6 +277,7 @@ export function persistToLocalStorage(data: WorkspaceData): void {
     localStorage.setItem('campus_devices', JSON.stringify(data.devices));
     localStorage.setItem('campus_folders', JSON.stringify(data.folders));
     localStorage.setItem('campus_theme', JSON.stringify(data.theme));
+    localStorage.setItem('campus_seasonal_theme', JSON.stringify(data.seasonalTheme || 'classic'));
     localStorage.setItem('campus_background', JSON.stringify(data.background));
     localStorage.setItem('campus_font_size', JSON.stringify(data.fontSize));
   } catch {
@@ -281,6 +295,7 @@ export function clearLocalWorkspaceKeys(): void {
     'campus_devices',
     'campus_folders',
     'campus_theme',
+    'campus_seasonal_theme',
     'campus_accent',
     'campus_background',
     'campus_font_size',

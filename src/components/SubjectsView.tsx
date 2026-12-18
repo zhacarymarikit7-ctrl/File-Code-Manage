@@ -1,12 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowLeft, BookOpen, Check, Lock, MoreHorizontal, Plus } from 'lucide-react';
 import { FileDropZone } from './FileDropZone';
 import { FileIconBadge } from './FileIconBadge';
 import { WebsitePortalGrid } from './WebsitePortalGrid';
 import { useLongPressList } from '../hooks/useLongPress';
-import { fmtSize, timeAgo } from '../utils/fileHelpers';
+import { FILE_SORT_OPTIONS, fmtSize, sortWorkspaceFiles, timeAgo } from '../utils/fileHelpers';
 import { isCombinedPortalFile } from '../utils/it111Portals';
-import type { Subject, WorkspaceFile } from '../types/workspace';
+import type { FileSortMode, Subject, WorkspaceFile } from '../types/workspace';
 
 interface SubjectsViewProps {
   subjects: Subject[];
@@ -43,6 +43,7 @@ export function SubjectsView({
   onToggleSelectFile,
   onOpenDoneProjects,
 }: SubjectsViewProps) {
+  const [sortMode, setSortMode] = useState<FileSortMode>('locked-asc');
   const { pressingId, bind: bindLongPress } = useLongPressList<number>(
     selectionMode ? undefined : onFileQuickActions
   );
@@ -52,14 +53,12 @@ export function SubjectsView({
     if (!subject) {
       return null;
     }
-    const subjectFiles = files
-      .filter((f) => f.subject === subject.subject_name)
-      .sort(
-        (a, b) =>
-          new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime()
-      );
+    const subjectFiles = files.filter((f) => f.subject === subject.subject_name);
     const portalFiles = subjectFiles.filter(isCombinedPortalFile);
-    const regularFiles = subjectFiles.filter((f) => !isCombinedPortalFile(f));
+    const regularFiles = sortWorkspaceFiles(
+      subjectFiles.filter((f) => !isCombinedPortalFile(f)),
+      sortMode
+    );
 
     return (
       <div className="space-y-6">
@@ -123,7 +122,7 @@ export function SubjectsView({
           />
         )}
 
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-display text-xl font-bold text-[#181715] dark:text-[#f0ece2]">
               {portalFiles.length > 0
@@ -138,14 +137,30 @@ export function SubjectsView({
                 : 'Tap to open, or hold a file to select one or more to download, transfer, or delete.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onOpenCreateFile(subject.subject_name)}
-            className="retro-btn-secondary px-3.5 py-2 text-xs"
-          >
-            <Plus className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
-            <span>New file</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {regularFiles.length > 1 && (
+              <select
+                aria-label="Sort subject files"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as FileSortMode)}
+                className="retro-input px-2.5 py-2 font-mono text-xs font-medium"
+              >
+                {FILE_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenCreateFile(subject.subject_name)}
+              className="retro-btn-secondary px-3.5 py-2 text-xs"
+            >
+              <Plus className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+              <span>New file</span>
+            </button>
+          </div>
         </div>
 
         {(regularFiles.length > 0 || subjectFiles.length === 0) && (
@@ -230,9 +245,16 @@ export function SubjectsView({
                           {f.isBuiltIn && (
                             <>
                               <span>·</span>
-                              <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                              <span
+                                title={
+                                  f.isReadOnly
+                                    ? 'Locked built-in file — cannot be deleted, renamed, or edited'
+                                    : 'Locked file — cannot be deleted'
+                                }
+                                className="inline-flex items-center gap-1 font-mono text-[11px] text-[#754904] dark:text-[#f4c96b]"
+                              >
                                 <Lock className="h-3 w-3" />
-                                Locked
+                                {f.isReadOnly ? 'Built-in · Read-only' : 'Locked'}
                               </span>
                             </>
                           )}
@@ -307,10 +329,12 @@ export function SubjectsView({
           const count = itemsForSubject.length;
           const portalCount = itemsForSubject.filter(isCombinedPortalFile).length;
           const pdfCount = itemsForSubject.filter((f) => f.file_type === 'pdf').length;
+          const lockedCount = itemsForSubject.filter((f) => f.isBuiltIn).length;
+          const lockedSuffix = lockedCount > 0 ? ` · ${lockedCount} locked` : '';
           const summaryLabel =
             portalCount > 0 && portalCount + pdfCount === count
-              ? `${portalCount} ${portalCount === 1 ? 'portal' : 'portals'} · ${pdfCount} ${pdfCount === 1 ? 'PDF' : 'PDFs'}`
-              : `${count} ${count === 1 ? 'item' : 'items'}`;
+              ? `${portalCount} ${portalCount === 1 ? 'portal' : 'portals'} · ${pdfCount} ${pdfCount === 1 ? 'PDF' : 'PDFs'}${lockedSuffix}`
+              : `${count} ${count === 1 ? 'item' : 'items'}${lockedSuffix}`;
           return (
             <article
               key={subject.id}

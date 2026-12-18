@@ -1,17 +1,28 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Code2,
   Cpu,
   Download,
+  FileCode2,
   FileText,
+  Lock,
   Play,
   Plus,
   Save,
   Terminal,
+  Upload,
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { isEditableTextFile } from '../utils/fileHelpers';
+import {
+  analyzeTextAsCode,
+  getLanguageSpec,
+  isHtmlPreviewFile,
+  isServerRunnableLanguage,
+  isTextFileCandidate,
+} from '../utils/codeAnalyzer';
+import { isCodeStudioFile, sortWorkspaceFiles } from '../utils/fileHelpers';
+import { resolveApiUrl } from '../utils/workspaceRecovery';
 import type { WorkspaceFile } from '../types/workspace';
 
 interface CodeStudioViewProps {
@@ -19,16 +30,25 @@ interface CodeStudioViewProps {
   activeFileId: number | null;
   editorText: string;
   runOutput: string;
+  stdinOverride?: { fileId: number; stdin: string; seq: number } | null;
   onSelectFile: (id: number) => void;
   onChangeText: (text: string) => void;
   onCreateFile: () => void;
   onSaveEditor: () => void;
   onOpenSaveOptions: () => void;
-  onRunCode: (options?: { stdin?: string }) => Promise<{
+  onRunCode: (options?: {
+    stdin?: string;
+    languageOverride?: string;
+    codeOverride?: string;
+    fileIdOverride?: number;
+    fileOverride?: WorkspaceFile;
+  }) => Promise<{
     output: string;
     compilerOutput?: string;
   } | void>;
   onDownloadFile: (id: number) => void;
+  onConvertTextFile?: (id: number) => void;
+  onImportTxtAndConvert?: (file: File) => void;
   onToast: (msg: string) => void;
 }
 
@@ -37,6 +57,7 @@ export function CodeStudioView({
   activeFileId,
   editorText,
   runOutput,
+  stdinOverride,
   onSelectFile,
   onChangeText,
   onCreateFile,
@@ -44,6 +65,8 @@ export function CodeStudioView({
   onOpenSaveOptions,
   onRunCode,
   onDownloadFile,
+  onConvertTextFile,
+  onImportTxtAndConvert,
   onToast,
 }: CodeStudioViewProps) {
   const gutterRef = useRef<HTMLDivElement | null>(null);
@@ -79,31 +102,76 @@ export function CodeStudioView({
     window.addEventListener('online', onUp);
     window.addEventListener('offline', onDown);
 
-    fetch('/api/capabilities')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) setServerCapabilities(data);
+    let cancelled = false;
+    const unavailable = {
+      gcc: false,
+      gpp: false,
+      python3: false,
+      bash: false,
+      sql: false,
+      typescript: false,
+    };
+
+    fetch(resolveApiUrl('api/capabilities'))
+      .then((r) => {
+        const ct = (r.headers.get('content-type') || '').toLowerCase();
+        return r.ok && ct.includes('application/json') ? r.json() : null;
       })
-      .catch(() => undefined);
+      .then((data) => {
+        if (cancelled) return;
+        setServerCapabilities(data || unavailable);
+      })
+      .catch(() => {
+        if (!cancelled) setServerCapabilities(unavailable);
+      });
 
     return () => {
+      cancelled = true;
       window.removeEventListener('online', onUp);
       window.removeEventListener('offline', onDown);
     };
   }, []);
 
-  const codeFiles = files.filter((f) => isEditableTextFile(f));
+  const codeFiles = useMemo(
+    () =>
+      sortWorkspaceFiles(
+        files.filter((f) => isCodeStudioFile(f)),
+        'locked-asc'
+      ),
+    [files]
+  );
   const activeFile = codeFiles.find((x) => x.id === activeFileId) || codeFiles[0] || null;
-  const code = activeFile ? editorText : '// Start with an idea\n';
+  const isReadOnly = Boolean(activeFile?.isReadOnly);
+  const code = activeFile ? (isReadOnly ? activeFile.content || '' : editorText) : '// Start with an idea\n';
   const lines = code.split('\n');
-  const isWeb = activeFile?.file_type === 'web' || activeFile?.language === 'html';
-  const isMarkdown = activeFile?.language === 'markdown';
+
+  const analysis = useMemo(
+    () => (activeFile ? analyzeTextAsCode(code, activeFile.file_name) : null),
+    [activeFile?.id, activeFile?.file_name, code]
+  );
+  const isTxtFile = isTextFileCandidate(activeFile);
   const currentLang = activeFile?.language || 'c';
+  const detectedFromTxt =
+    isTxtFile && currentLang === 'plaintext' && analysis && analysis.language !== 'plaintext'
+      ? analysis
+      : null;
+  const effectiveLang = detectedFromTxt ? detectedFromTxt.language : currentLang;
+  const isHtml =
+    (activeFile ? isHtmlPreviewFile(activeFile) : false) || effectiveLang === 'html';
+  const isMarkdown = effectiveLang === 'markdown';
+  const isJson = effectiveLang === 'json';
+  const requiresInternet = isServerRunnableLanguage(effectiveLang);
+  const canRunNow = !requiresInternet || isOnline;
+
+  const activeId = activeFile?.id ?? null;
 
   useEffect(() => {
-    if (activeFile && activeFile.id !== activeFileId) {
-      onSelectFile(activeFile.id);
+    if (activeId !== null && activeId !== activeFileId) {
+      onSelectFile(activeId);
     }
+  }, [activeId, activeFileId, onSelectFile]);
+
+  useEffect(() => {
     setFileOpenTime(
       new Date().toLocaleTimeString([], {
         hour: '2-digit',
@@ -111,7 +179,25 @@ export function CodeStudioView({
         second: '2-digit',
       })
     );
-  }, [activeFile, activeFileId, onSelectFile]);
+  }, [activeId]);
+  useEffect(() => {
+    if (activeId === null) {
+      setShowStdin(false);
+      setStdinText('');
+      return;
+    }
+    const target = codeFiles.find((x) => x.id === activeId);
+    const info = target ? analyzeTextAsCode(target.content || '', target.file_name) : null;
+    if (stdinOverride && stdinOverride.fileId === activeId) {
+      setStdinText(stdinOverride.stdin);
+      setShowStdin(Boolean(stdinOverride.stdin || info?.needsInput));
+    } else {
+      setStdinText('');
+      setShowStdin(Boolean(info?.needsInput));
+    }
+    // Reset input panel only when switching files or receiving a Convert & Run stdin handoff.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, stdinOverride?.seq]);
 
   useEffect(() => {
     if (isMarkdown && outputTab === 'output') {
@@ -127,35 +213,45 @@ export function CodeStudioView({
     }
   };
 
-  const triggerRun = async () => {
-    if (!isOnline) {
-      onToast('Internet connection required to run and compile code.');
+  const triggerRun = async (languageOverride?: string) => {
+    const targetLang = languageOverride || effectiveLang;
+    if (isServerRunnableLanguage(targetLang) && !isOnline) {
+      onToast('Internet connection required to compile and run this language.');
       return;
     }
     setIsRunning(true);
-    setOutputTab('output');
+    setOutputTab(targetLang === 'markdown' ? 'markdown' : 'output');
     try {
-      await onRunCode({ stdin: stdinText });
+      await onRunCode({
+        stdin: stdinText,
+        ...(languageOverride ? { languageOverride } : {}),
+      });
     } finally {
       setIsRunning(false);
     }
   };
 
-  const runtimeLabel = isWeb
+  const runtimeLabel = isHtml
     ? 'HTML preview'
     : isMarkdown
     ? 'Markdown reader'
-    : currentLang === 'c' || currentLang === 'cpp'
+    : isJson
+    ? 'JSON validator'
+    : effectiveLang === 'c'
     ? 'GCC Compiler'
-    : currentLang === 'python'
+    : effectiveLang === 'cpp'
+    ? 'G++ Compiler'
+    : effectiveLang === 'python'
     ? 'Python 3 runtime'
-    : currentLang === 'sql'
+    : effectiveLang === 'sql'
     ? 'SQLite 3 SQL'
-    : currentLang === 'shell'
+    : effectiveLang === 'shell'
     ? 'Bash shell runtime'
-    : currentLang === 'typescript'
+    : effectiveLang === 'typescript'
     ? 'TypeScript + Node'
-    : 'JavaScript runtime';
+    : effectiveLang === 'javascript'
+    ? 'JavaScript runtime'
+    : getLanguageSpec(effectiveLang).runtimeLabel;
 
   return (
     <div className="space-y-6">
@@ -168,7 +264,7 @@ export function CodeStudioView({
             Code Studio
           </h1>
           <p className="mt-1.5 text-sm text-[#575147] dark:text-[#a39d91]">
-            Clean editor for C, C++, Python, TypeScript, SQL, Bash, and HTML. Compiling requires internet.
+            Editor for C, C++, Python, TypeScript, JavaScript, SQL, Bash, and HTML — plus automatic .txt language detection and conversion.
           </p>
         </div>
 
@@ -184,6 +280,26 @@ export function CodeStudioView({
             </span>
           </div>
 
+          {onImportTxtAndConvert && (
+            <label
+              className="retro-btn-secondary cursor-pointer px-3.5 py-2 text-xs"
+              title="Pick a .txt file to detect its language, convert to code, and run"
+            >
+              <Upload className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+              <span>Import .txt</span>
+              <input
+                type="file"
+                accept=".txt,.text,.log,text/plain"
+                className="hidden"
+                onChange={(e) => {
+                  const picked = e.target.files?.[0];
+                  e.target.value = '';
+                  if (picked) onImportTxtAndConvert(picked);
+                }}
+              />
+            </label>
+          )}
+
           <button
             type="button"
             onClick={onCreateFile}
@@ -197,32 +313,52 @@ export function CodeStudioView({
             onClick={onOpenSaveOptions}
             className="retro-btn-secondary px-3.5 py-2 text-xs"
           >
-            <span>Save to…</span>
+            <span>{isReadOnly ? 'Save copy…' : 'Save to…'}</span>
           </button>
           <button
             type="button"
+            disabled={isReadOnly}
             onClick={onSaveEditor}
-            className="retro-btn-amber px-4 py-2 text-xs"
+            title={
+              isReadOnly
+                ? 'Locked built-in file — cannot be changed or overwritten'
+                : 'Save changes (Ctrl+S)'
+            }
+            className="retro-btn-amber px-4 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-55"
           >
-            <Save className="h-3.5 w-3.5" />
-            <span>Save</span>
+            {isReadOnly ? <Lock className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+            <span>{isReadOnly ? 'Locked' : 'Save'}</span>
           </button>
           <button
             type="button"
-            disabled={isRunning || !isOnline}
+            disabled={isRunning || !canRunNow}
             onClick={() => void triggerRun()}
             className="retro-btn-primary px-4 py-2 text-xs disabled:opacity-50"
-            title={isOnline ? 'Compile and Run' : 'Internet connection required to run code'}
+            title={
+              canRunNow
+                ? 'Compile and Run (Ctrl+Enter)'
+                : 'Internet connection required to compile and run this language'
+            }
           >
             <Play className="h-3.5 w-3.5" />
-            <span>{isRunning ? 'Running…' : 'Compile & Run'}</span>
+            <span>
+              {isRunning
+                ? 'Running…'
+                : isHtml
+                ? 'Preview HTML'
+                : isJson
+                ? 'Validate JSON'
+                : detectedFromTxt
+                ? `Run as ${detectedFromTxt.label}`
+                : 'Compile & Run'}
+            </span>
           </button>
         </div>
       </div>
 
       {!isOnline && (
         <div className="rounded-lg border-[1.5px] border-[#8f5b06] bg-[#f4e8ca] px-4 py-3 text-xs font-medium text-[#3b2500] shadow-[2px_2px_0_rgba(143,91,6,0.2)] dark:border-[#eab347]/50 dark:bg-[#272011] dark:text-[#f4d48c]">
-          Offline Mode: You can view and edit your code, but compiling and running requires an active internet connection.
+          Offline Mode: HTML, JavaScript, and JSON still run in your browser. Compiling C, C++, Python, TypeScript, SQL, and Bash requires an active internet connection.
         </div>
       )}
 
@@ -235,7 +371,7 @@ export function CodeStudioView({
             <span className="retro-pip" />
           </div>
           <span className="truncate font-mono text-[11px] font-medium text-[#454038] dark:text-[#b5afa2]">
-            {activeFile ? activeFile.file_name : 'No file selected'} · Editor
+            {activeFile ? activeFile.file_name : 'No file selected'} · Editor{isReadOnly ? ' · Read-only' : ''}
           </span>
         </div>
 
@@ -250,6 +386,7 @@ export function CodeStudioView({
               {codeFiles.map((file) => (
                 <option key={file.id} value={file.id}>
                   {file.file_name}
+                  {file.isReadOnly ? ' (Locked)' : ''}
                 </option>
               ))}
             </select>
@@ -290,17 +427,52 @@ export function CodeStudioView({
           <span className="ml-auto flex items-center gap-2 font-mono text-xs text-[#575147] dark:text-[#a39d91]">
             <Cpu className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
             <span>
-              {activeFile?.language?.toUpperCase() || 'TEXT'}
-              {serverCapabilities && (currentLang === 'c' || currentLang === 'cpp')
-                ? serverCapabilities.gcc
-                  ? ' · GCC ready'
+              {detectedFromTxt
+                ? `TXT → ${detectedFromTxt.label}`
+                : activeFile?.language?.toUpperCase() || 'TEXT'}
+              {effectiveLang === 'c'
+                ? serverCapabilities
+                  ? serverCapabilities.gcc
+                    ? ' · GCC ready'
+                    : ' · Server unavailable'
                   : ''
-                : currentLang === 'sql'
-                ? ' · SQLite ready'
-                : currentLang === 'shell'
-                ? ' · Bash ready'
-                : currentLang === 'typescript'
-                ? ' · TS runtime'
+                : effectiveLang === 'cpp'
+                ? serverCapabilities
+                  ? serverCapabilities.gpp
+                    ? ' · G++ ready'
+                    : ' · Server unavailable'
+                  : ''
+                : effectiveLang === 'python'
+                ? serverCapabilities
+                  ? serverCapabilities.python3
+                    ? ' · Python 3 ready'
+                    : ' · Server unavailable'
+                  : ''
+                : effectiveLang === 'sql'
+                ? serverCapabilities
+                  ? serverCapabilities.sql
+                    ? ' · SQLite ready'
+                    : ' · Server unavailable'
+                  : ''
+                : effectiveLang === 'shell'
+                ? serverCapabilities
+                  ? serverCapabilities.bash
+                    ? ' · Bash ready'
+                    : ' · Server unavailable'
+                  : ''
+                : effectiveLang === 'typescript'
+                ? serverCapabilities
+                  ? serverCapabilities.typescript
+                    ? ' · TS runtime'
+                    : ' · Server unavailable'
+                  : ''
+                : effectiveLang === 'javascript'
+                ? ' · Browser sandbox'
+                : effectiveLang === 'json'
+                ? ' · Validator'
+                : ''}
+              {analysis?.needsInput
+                ? ` · ${analysis.inputCount} ${analysis.inputCount === 1 ? 'input' : 'inputs'}`
                 : ''}
             </span>
           </span>
@@ -318,15 +490,77 @@ export function CodeStudioView({
           )}
         </div>
 
+        {isReadOnly && activeFile && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-[#8f5b06]/30 bg-[#f4e8ca]/75 px-4 py-2 text-xs text-[#4b2f00] dark:border-[#eab347]/30 dark:bg-[#241d0f] dark:text-[#f4d48c]">
+            <Lock className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Built-in locked file ({activeFile.subject}) — view and compile only. Use Save copy…, copy it to another folder from My files, or download a copy to edit.
+            </span>
+          </div>
+        )}
+
+        {isTxtFile && activeFile && analysis && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#23201b]/20 bg-[#efe7d5] px-4 py-2.5 text-xs text-[#2d2923] dark:border-[#2c3038] dark:bg-[#1a1d24] dark:text-[#d7d2c7]">
+            <div className="flex min-w-0 items-center gap-2">
+              <FileCode2 className="h-4 w-4 shrink-0 text-[#8f5b06] dark:text-[#eab347]" />
+              <span className="min-w-0">
+                {analysis.language !== 'plaintext' ? (
+                  <>
+                    <strong className="font-semibold text-[#181715] dark:text-[#f0ece2]">
+                      Detected {analysis.label}
+                    </strong>{' '}
+                    ({analysis.confidence} match)
+                    {analysis.reasons.length > 0
+                      ? ` · ${analysis.reasons.slice(0, 3).join(', ')}`
+                      : ''}
+                    {` · ${analysis.runtimeLabel}`}
+                  </>
+                ) : (
+                  <span>
+                    Plain text file — no executable code syntax detected.
+                  </span>
+                )}
+              </span>
+            </div>
+            {onConvertTextFile && (
+              <button
+                type="button"
+                onClick={() => onConvertTextFile(activeFile.id)}
+                className="retro-btn-secondary shrink-0 px-3 py-1 text-xs"
+              >
+                {analysis.language !== 'plaintext'
+                  ? `Convert to .${analysis.extension}`
+                  : 'Analyze / Convert…'}
+              </button>
+            )}
+          </div>
+        )}
+
         {showStdin && (
           <div className="border-b border-[#23201b]/25 bg-[#ebe4d4] px-4 py-3 dark:border-[#2c3038] dark:bg-[#131519]">
             <label className="block font-mono text-xs font-medium text-[#454038] dark:text-[#c7c1b6]">
-              Standard input (passed to scanf / cin / input)
+              <span className="flex flex-wrap items-baseline justify-between gap-2">
+                <span>Standard input (passed to scanf / cin / input)</span>
+                {analysis?.needsInput && (
+                  <span className="text-[11px] text-[#754904] dark:text-[#f4c96b]">
+                    {analysis.inputCount} {analysis.inputCount === 1 ? 'value' : 'values'} expected — one per line
+                  </span>
+                )}
+              </span>
+              {analysis && analysis.inputPrompts.length > 0 && (
+                <div className="mt-1 font-sans text-[11px] text-[#575147] dark:text-[#a39d91]">
+                  Detected prompts: {analysis.inputPrompts.join(' · ')}
+                </div>
+              )}
               <textarea
-                rows={2}
+                rows={Math.min(5, Math.max(2, analysis?.inputCount || 2))}
                 value={stdinText}
                 onChange={(e) => setStdinText(e.target.value)}
-                placeholder="Enter input lines here..."
+                placeholder={
+                  analysis && analysis.inputPrompts.length > 0
+                    ? analysis.inputPrompts.map((_, i) => `Value ${i + 1}`).join('\n')
+                    : 'Enter input lines here...'
+                }
                 className="retro-input font-mono mt-1.5 w-full px-3 py-2 text-xs"
               />
             </label>
@@ -347,17 +581,26 @@ export function CodeStudioView({
               <textarea
                 id="code-editor"
                 spellCheck={false}
+                readOnly={isReadOnly}
                 value={code}
                 onScroll={handleEditorScroll}
-                onChange={(e) => onChangeText(e.target.value)}
+                onChange={(e) => {
+                  if (!isReadOnly) onChangeText(e.target.value);
+                }}
                 onKeyDown={(e) => {
                   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
                     e.preventDefault();
-                    onSaveEditor();
+                    if (isReadOnly) {
+                      onToast(
+                        `"${activeFile.file_name}" is a locked built-in file and cannot be changed or updated.`
+                      );
+                    } else {
+                      onSaveEditor();
+                    }
                   } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                     e.preventDefault();
-                    if (isOnline) void triggerRun();
-                    else onToast('Internet connection required to run and compile code.');
+                    if (canRunNow) void triggerRun();
+                    else onToast('Internet connection required to compile and run this language.');
                   }
                 }}
                 className={`font-mono h-full w-full resize-none bg-transparent p-4 text-[#f0eadc] caret-[#eab347] outline-none ${fontScale.editor}`}
@@ -369,7 +612,11 @@ export function CodeStudioView({
               <span>
                 Opened at {fileOpenTime} · {lines.length} {lines.length === 1 ? 'line' : 'lines'}
               </span>
-              <span>Ctrl+S to save · Ctrl+Enter to run</span>
+              <span>
+                {isReadOnly
+                  ? 'Read-only built-in file · Ctrl+Enter to run'
+                  : 'Ctrl+S to save · Ctrl+Enter to run'}
+              </span>
             </div>
           </>
         ) : (
@@ -471,7 +718,7 @@ export function CodeStudioView({
               return <p key={i}>{line}</p>;
             })}
           </div>
-        ) : isWeb && runOutput === 'HTML preview updated' ? (
+        ) : isHtml && runOutput === 'HTML preview updated' ? (
           <iframe
             title="Code output"
             sandbox="allow-scripts"

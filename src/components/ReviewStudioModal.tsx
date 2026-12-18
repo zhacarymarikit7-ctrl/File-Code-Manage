@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Code2,
   Download,
   Edit3,
   ExternalLink,
   FileText,
   FolderInput,
+  Lock,
   Save,
   X,
 } from 'lucide-react';
+import { isTextFileCandidate } from '../utils/codeAnalyzer';
 import { fmtSize } from '../utils/fileHelpers';
-import { isSafePdfUrl } from '../utils/workspaceRecovery';
+import { isSafePdfUrl, resolveAssetUrl } from '../utils/workspaceRecovery';
 import type { WorkspaceFile } from '../types/workspace';
 
 interface ReviewStudioModalProps {
@@ -21,6 +24,7 @@ interface ReviewStudioModalProps {
   onMoveFile: (id: number) => void;
   onDownloadFile: (id: number) => void;
   onOpenInCodeStudio?: (id: number) => void;
+  onConvertTextFile?: (id: number) => void;
   onToast: (msg: string) => void;
 }
 
@@ -31,31 +35,78 @@ export function ReviewStudioModal({
   onRenameFile,
   onMoveFile,
   onDownloadFile,
+  onConvertTextFile,
   onToast,
 }: ReviewStudioModalProps) {
   const [content, setContent] = useState(file.content || '');
   const [activeTab, setActiveTab] = useState<'preview' | 'edit'>('preview');
+  const [pdfViewMode, setPdfViewMode] = useState<'pdf' | 'text'>('pdf');
+  const [pdfAvailable, setPdfAvailable] = useState<'checking' | 'ready' | 'fallback'>('checking');
 
   useEffect(() => {
     setContent(file.content || '');
     setActiveTab('preview');
+    setPdfViewMode('pdf');
   }, [file.id]);
 
   useEffect(() => {
     setContent(file.content || '');
   }, [file.content]);
 
-  const isDirty = content !== (file.content || '');
+  const isReadOnly = Boolean(file.isReadOnly);
+  const effectiveTab = isReadOnly ? 'preview' : activeTab;
+  const canConvertTxt = isTextFileCandidate(file);
+  const isDirty = !isReadOnly && content !== (file.content || '');
   const isPdf = file.file_type === 'pdf';
   const rawPdfSrc = isPdf
     ? file.content?.startsWith('data:')
       ? file.content
       : file.assetUrl || null
     : null;
-  const pdfSrc = isSafePdfUrl(rawPdfSrc) ? rawPdfSrc : null;
+  const pdfSrc = isSafePdfUrl(rawPdfSrc) ? resolveAssetUrl(rawPdfSrc) : null;
   const isBinaryDataUrl = Boolean(file.content?.startsWith('data:'));
 
+  useEffect(() => {
+    if (!pdfSrc) {
+      setPdfAvailable('fallback');
+      return;
+    }
+    if (pdfSrc.startsWith('data:')) {
+      setPdfAvailable('ready');
+      return;
+    }
+    const controller = new AbortController();
+    setPdfAvailable('checking');
+    const verifyPdf = async () => {
+      try {
+        let resp = await fetch(pdfSrc, { method: 'HEAD', signal: controller.signal });
+        if (resp.status === 405 || resp.status === 501) {
+          resp = await fetch(pdfSrc, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-3' },
+            signal: controller.signal,
+          });
+        }
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!resp.ok || ct.includes('text/html')) {
+          setPdfAvailable('fallback');
+        } else {
+          setPdfAvailable('ready');
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setPdfAvailable('fallback');
+      }
+    };
+    void verifyPdf();
+    return () => controller.abort();
+  }, [file.id, pdfSrc]);
+
   const handleSave = () => {
+    if (isReadOnly) {
+      onToast(`"${file.file_name}" is a locked built-in file and cannot be changed or updated.`);
+      return;
+    }
     onUpdateContent(file.id, content);
     onToast('Review Studio changes saved.');
   };
@@ -73,8 +124,11 @@ export function ReviewStudioModal({
               <h2 className="truncate font-display text-base font-bold text-[#f2eee4] sm:text-lg">
                 {file.file_name}
               </h2>
-              <span className="whitespace-nowrap font-mono text-xs font-medium text-[#eab347]">
-                Review Studio{isDirty ? ' · Unsaved' : ''}
+              <span className="inline-flex items-center gap-1 whitespace-nowrap font-mono text-xs font-medium text-[#eab347]">
+                {isReadOnly && <Lock className="h-3 w-3" />}
+                <span>
+                  Review Studio{isReadOnly ? ' · Read-only' : isDirty ? ' · Unsaved' : ''}
+                </span>
               </span>
             </div>
             <div className="mt-0.5 truncate font-mono text-[11px] text-[#a39d91]">
@@ -90,24 +144,26 @@ export function ReviewStudioModal({
               type="button"
               onClick={() => setActiveTab('preview')}
               className={`shrink-0 whitespace-nowrap rounded-sm px-3 py-1.5 text-xs font-semibold transition ${
-                activeTab === 'preview'
+                effectiveTab === 'preview'
                   ? 'bg-[#eab347] text-[#141311]'
                   : 'text-[#a39d91] hover:text-[#f2eee4]'
               }`}
             >
               Document Preview
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('edit')}
-              className={`shrink-0 whitespace-nowrap rounded-sm px-3 py-1.5 text-xs font-semibold transition ${
-                activeTab === 'edit'
-                  ? 'bg-[#eab347] text-[#141311]'
-                  : 'text-[#a39d91] hover:text-[#f2eee4]'
-              }`}
-            >
-              Edit &amp; Notes
-            </button>
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('edit')}
+                className={`shrink-0 whitespace-nowrap rounded-sm px-3 py-1.5 text-xs font-semibold transition ${
+                  effectiveTab === 'edit'
+                    ? 'bg-[#eab347] text-[#141311]'
+                    : 'text-[#a39d91] hover:text-[#f2eee4]'
+                }`}
+              >
+                Edit &amp; Notes
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 border-l border-[#2a2e37] pl-2">
@@ -122,30 +178,44 @@ export function ReviewStudioModal({
                 <span>Open PDF</span>
               </a>
             )}
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={isBinaryDataUrl}
-              className="retro-btn-amber px-3.5 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Save className="h-3.5 w-3.5" />
-              <span>Save</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onRenameFile(file.id)}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#323640] bg-[#202329] px-3 py-2 text-xs font-semibold text-[#e6e1d6] shadow-[0_2px_0_#08090b] transition hover:border-[#eab347]/60 hover:bg-[#272b33]"
-            >
-              <Edit3 className="h-3.5 w-3.5" />
-              <span>Rename</span>
-            </button>
+            {canConvertTxt && onConvertTextFile && (
+              <button
+                type="button"
+                onClick={() => onConvertTextFile(file.id)}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#eab347]/60 bg-[#2a2212] px-3 py-2 text-xs font-semibold text-[#f4c96b] shadow-[0_2px_0_#08090b] transition hover:bg-[#352b17]"
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                <span>Convert to code</span>
+              </button>
+            )}
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={isBinaryDataUrl}
+                className="retro-btn-amber px-3.5 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>Save</span>
+              </button>
+            )}
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={() => onRenameFile(file.id)}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#323640] bg-[#202329] px-3 py-2 text-xs font-semibold text-[#e6e1d6] shadow-[0_2px_0_#08090b] transition hover:border-[#eab347]/60 hover:bg-[#272b33]"
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                <span>Rename</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onMoveFile(file.id)}
               className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#323640] bg-[#202329] px-3 py-2 text-xs font-semibold text-[#e6e1d6] shadow-[0_2px_0_#08090b] transition hover:border-[#eab347]/60 hover:bg-[#272b33]"
             >
               <FolderInput className="h-3.5 w-3.5" />
-              <span>Move</span>
+              <span>{file.isBuiltIn ? 'Copy' : 'Move'}</span>
             </button>
             <button
               type="button"
@@ -169,10 +239,10 @@ export function ReviewStudioModal({
 
       {/* Main Studio Area */}
       <div className="flex-1 overflow-hidden rounded-lg border border-[#30343d] bg-[#131519] shadow-[0_4px_0_#060709]">
-        {activeTab === 'preview' ? (
+        {effectiveTab === 'preview' ? (
           <div className="flex h-full flex-col">
-            <div className="retro-chrome-bar-dark text-xs text-[#a39d91]">
-              <div className="flex items-center gap-2.5">
+            <div className="retro-chrome-bar-dark gap-2 text-xs text-[#a39d91]">
+              <div className="flex min-w-0 items-center gap-2.5">
                 <div className="flex items-center gap-1.5" aria-hidden="true">
                   <span className="retro-pip-accent" />
                   <span className="retro-pip" />
@@ -182,18 +252,59 @@ export function ReviewStudioModal({
                   {pdfSrc ? `PDF Reader · ${file.file_name}` : `Document Viewer · ${file.file_name}`}
                 </span>
               </div>
-              <span className="font-mono text-[11px]">{fmtSize(file.file_size || 0)}</span>
+              <div className="flex shrink-0 items-center gap-2.5">
+                {pdfSrc && content.trim() && !isBinaryDataUrl && (
+                  <div className="flex rounded-sm border border-[#2a2e37] bg-[#0f1115] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setPdfViewMode('pdf')}
+                      className={`rounded-[2px] px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                        pdfViewMode === 'pdf'
+                          ? 'bg-[#eab347] text-[#141311]'
+                          : 'text-[#a39d91] hover:text-[#f2eee4]'
+                      }`}
+                    >
+                      PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPdfViewMode('text')}
+                      className={`rounded-[2px] px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                        pdfViewMode === 'text'
+                          ? 'bg-[#eab347] text-[#141311]'
+                          : 'text-[#a39d91] hover:text-[#f2eee4]'
+                      }`}
+                    >
+                      Text
+                    </button>
+                  </div>
+                )}
+                <span className="font-mono text-[11px]">{fmtSize(file.file_size || 0)}</span>
+              </div>
             </div>
-            {pdfSrc ? (
+            {pdfSrc && pdfViewMode === 'pdf' && pdfAvailable === 'ready' ? (
               <iframe
                 title={file.file_name}
                 src={pdfSrc}
                 className="h-full w-full flex-1 border-0 bg-white"
               />
+            ) : pdfSrc && pdfViewMode === 'pdf' && pdfAvailable === 'checking' ? (
+              <div className="retro-screen grid flex-1 place-content-center p-6 font-mono text-xs text-[#a39d91]">
+                Loading PDF preview…
+              </div>
             ) : (
-              <div className="retro-screen flex-1 overflow-y-auto whitespace-pre-wrap p-6 font-mono text-sm leading-7 text-[#f0eadc]">
-                {content ||
-                  'No text content available. Switch to Edit & Notes to add notes or documentation.'}
+              <div className="flex flex-1 flex-col overflow-hidden">
+                {pdfSrc && pdfAvailable === 'fallback' && pdfViewMode === 'pdf' && (
+                  <div className="border-b border-[#3a311d] bg-[#241e10] px-5 py-2 font-mono text-[11px] text-[#f2c975]">
+                    Inline PDF preview is unavailable on this host. Showing the bundled document text below — use Open PDF or Download above if needed.
+                  </div>
+                )}
+                <div className="retro-screen flex-1 overflow-y-auto whitespace-pre-wrap p-6 font-mono text-sm leading-7 text-[#f0eadc]">
+                  {(!isBinaryDataUrl && content) ||
+                    (isReadOnly
+                      ? 'No text content available. Use Open PDF or Download above.'
+                      : 'No text content available. Use Open PDF or Download above, or switch to Edit & Notes to add notes.')}
+                </div>
               </div>
             )}
           </div>

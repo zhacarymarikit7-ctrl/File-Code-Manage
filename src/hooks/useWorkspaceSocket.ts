@@ -27,6 +27,7 @@ export function useWorkspaceSocket({
   onRemoteActivity,
 }: UseWorkspaceSocketOptions) {
   const [connected, setConnected] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [onlineCount, setOnlineCount] = useState(1);
   const [peers, setPeers] = useState<WsPeer[]>([]);
 
@@ -71,6 +72,7 @@ export function useWorkspaceSocket({
   useEffect(() => {
     let disposed = false;
     let attempt = 0;
+    let everConnected = false;
 
     const connect = () => {
       if (disposed || typeof window === 'undefined') return;
@@ -87,7 +89,9 @@ export function useWorkspaceSocket({
             return;
           }
           attempt = 0;
+          everConnected = true;
           setConnected(true);
+          setUnavailable(false);
           ws.send(
             JSON.stringify({
               type: 'presence:hello',
@@ -136,6 +140,10 @@ export function useWorkspaceSocket({
           }
           setConnected(false);
           if (disposed) return;
+          if (!everConnected && attempt >= 2) {
+            setUnavailable(true);
+            return;
+          }
           const delay = Math.min(15000, 1000 * Math.pow(1.6, attempt));
           attempt += 1;
           reconnectTimerRef.current = window.setTimeout(connect, delay);
@@ -165,6 +173,7 @@ export function useWorkspaceSocket({
 
   return {
     wsConnected: connected,
+    wsUnavailable: unavailable,
     onlineCount,
     peers,
     publishActivity,

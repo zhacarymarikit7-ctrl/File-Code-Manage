@@ -1,5 +1,6 @@
 import React from 'react';
 import { ShieldCheck, Code2, Palette, Layers } from 'lucide-react';
+import { APP_VERSION_LABEL } from '../utils/appVersion';
 
 export interface Contributor {
   name: string;
@@ -57,7 +58,7 @@ export function TeamCreditsSection() {
       <div className="ios-line flex flex-wrap items-end justify-between gap-2 border-b pb-3">
         <div>
           <div className="font-mono text-xs font-medium text-[#8f5b06] dark:text-[#eab347]">
-            Built for students · Group 4
+            Studyspace {APP_VERSION_LABEL} · Group 4
           </div>
           <h2 className="mt-0.5 font-display text-xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2]">
             Credits &amp; Contributions

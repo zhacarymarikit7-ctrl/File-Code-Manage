@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import type { FileCategory, WorkspaceFile } from '../types/workspace';
+import type { FileCategory, FileSortMode, WorkspaceFile } from '../types/workspace';
 
 export const MAX_WORKSPACE_BYTES = 104857600; // 100 MB
 
@@ -30,19 +30,59 @@ const TEXT_EXTENSIONS =
   /\.(html?|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|pyw|c|h|cc|cpp|hpp|java|sql|txt|md|json|cs|go|rs|php|rb|swift|kt|kts|r|sh|bash|lua|dart|scala|pl|vue|svelte|xml|yaml|yml|csv|env|ini|toml)$/i;
 
 export function fmtSize(n: number): string {
-  if (n < 1024) return `${n} B`;
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${Math.floor(n)} B`;
   if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1048576).toFixed(1)} MB`;
 }
 
 export function timeAgo(date?: string): string {
   if (!date) return 'Just now';
-  const diff = Date.now() - new Date(date).getTime();
+  const parsed = new Date(date).getTime();
+  if (!Number.isFinite(parsed)) return 'Just now';
+  const diff = Date.now() - parsed;
+  if (diff < 0) return 'Just now';
   const hours = Math.floor(diff / 3600000);
   if (hours < 1) return 'Just now';
   if (hours < 24) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
   return days === 1 ? 'Yesterday' : `${days} days ago`;
+}
+
+export const FILE_SORT_OPTIONS: Array<{ value: FileSortMode; label: string }> = [
+  { value: 'locked-asc', label: 'Locked first · A–Z' },
+  { value: 'name-asc', label: 'Name (A–Z)' },
+  { value: 'name-desc', label: 'Name (Z–A)' },
+  { value: 'newest', label: 'Newest first' },
+  { value: 'size-desc', label: 'Largest first' },
+];
+
+const compareNaturalName = (a: WorkspaceFile, b: WorkspaceFile) =>
+  (a.file_name || '').localeCompare(b.file_name || '', undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+
+export function sortWorkspaceFiles(files: WorkspaceFile[], mode: FileSortMode = 'locked-asc'): WorkspaceFile[] {
+  const copy = [...files];
+  copy.sort((a, b) => {
+    if (mode === 'locked-asc') {
+      const lockDiff = Number(Boolean(b.isBuiltIn)) - Number(Boolean(a.isBuiltIn));
+      if (lockDiff !== 0) return lockDiff;
+      return compareNaturalName(a, b);
+    }
+    if (mode === 'name-asc') return compareNaturalName(a, b);
+    if (mode === 'name-desc') return compareNaturalName(b, a);
+    if (mode === 'newest') {
+      const timeDiff =
+        new Date(b.updated_at || b.created_at || 0).getTime() -
+        new Date(a.updated_at || a.created_at || 0).getTime();
+      return timeDiff !== 0 ? timeDiff : compareNaturalName(a, b);
+    }
+    const sizeDiff = (Number(b.file_size) || 0) - (Number(a.file_size) || 0);
+    return sizeDiff !== 0 ? sizeDiff : compareNaturalName(a, b);
+  });
+  return copy;
 }
 
 export function fileType(name: string): FileCategory {
@@ -120,6 +160,24 @@ export function isEditableTextFile(file: WorkspaceFile): boolean {
   if (file.mime_type?.startsWith('image/')) return false;
   if (typeof file.content === 'string' && file.content.startsWith('data:')) return false;
   return true;
+}
+
+export function isCodeStudioFile(file: WorkspaceFile): boolean {
+  if (!isEditableTextFile(file)) return false;
+  if (file.file_type === 'pdf' || file.file_type === 'docx') return false;
+  if (file.assetUrl) return false;
+  const lower = (file.file_name || '').toLowerCase();
+  if (lower.endsWith('.pdf') || lower.endsWith('.docx') || lower.endsWith('.doc')) return false;
+  return true;
+}
+
+export function sanitizeFileNameInput(raw: string): string {
+  return (raw || '')
+    .trim()
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[\\/]+/g, '')
+    .slice(0, 180)
+    .trim();
 }
 
 export async function readUploadContent(file: File): Promise<string> {
@@ -222,23 +280,40 @@ export function isDroppedLink(transfer: DataTransfer | null | undefined): boolea
 
 export function fileBlob(file: WorkspaceFile): Blob {
   if (typeof file.content === 'string' && file.content.startsWith('data:')) {
-    const [header, encoded] = file.content.split(',');
-    const mime = header.match(/data:([^;]+)/)?.[1] || file.mime_type || 'application/octet-stream';
-    const binary = atob(encoded || '');
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
+    try {
+      const [header, encoded] = file.content.split(',');
+      const mime = header.match(/data:([^;]+)/)?.[1] || file.mime_type || 'application/octet-stream';
+      const binary = atob(encoded || '');
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new Blob([bytes], { type: mime });
+    } catch {
+      return new Blob([], { type: file.mime_type || 'application/octet-stream' });
     }
-    return new Blob([bytes], { type: mime });
   }
-  return new Blob([file.content || ''], { type: file.mime_type || 'text/plain' });
+  const fallbackMime =
+    file.file_type === 'pdf' && file.assetUrl ? 'text/plain;charset=utf-8' : file.mime_type || 'text/plain';
+  return new Blob([file.content || ''], { type: fallbackMime });
 }
 
 export async function fetchFileBlob(file: WorkspaceFile): Promise<Blob> {
   if (file.assetUrl && !file.content?.startsWith('data:')) {
     try {
-      const response = await fetch(file.assetUrl);
-      if (response.ok) {
+      let targetUrl = file.assetUrl.trim();
+      if (!/^https?:\/\//i.test(targetUrl) && !targetUrl.startsWith('/src/')) {
+        const rel = targetUrl.replace(/^(?:\.\/|\/)+/, '');
+        if (typeof document !== 'undefined' && document.baseURI) {
+          targetUrl = new URL(rel, document.baseURI).href;
+        } else {
+          const base = import.meta.env.BASE_URL || '/';
+          targetUrl = `${base.endsWith('/') ? base : `${base}/`}${rel}`;
+        }
+      }
+      const response = await fetch(targetUrl);
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (response.ok && !(file.file_type === 'pdf' && contentType.includes('text/html'))) {
         return await response.blob();
       }
     } catch {

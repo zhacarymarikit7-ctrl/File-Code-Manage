@@ -49,6 +49,16 @@ if (typeof window !== 'undefined') {
       event.preventDefault();
     }
   });
+
+  if ('serviceWorker' in navigator) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      reloading = true;
+      window.location.reload();
+    });
+  }
 }
 
 createRoot(document.getElementById('root')!).render(

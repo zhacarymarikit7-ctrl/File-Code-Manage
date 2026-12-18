@@ -5,12 +5,14 @@ import {
   ChevronUp,
   Download,
   ExternalLink,
+  FileCode2,
   Folder,
   FolderInput,
   FolderLock,
   Lock,
   MoreHorizontal,
   Pencil,
+  Play,
   Share2,
   Trash2,
   X,
@@ -18,18 +20,33 @@ import {
 import { FileDropZone } from './FileDropZone';
 import { FileIconBadge } from './FileIconBadge';
 import {
+  analyzeTextAsCode,
+  buildConvertedFileName,
+  getLanguageSpec,
+  isLanguageRunnable,
+  isServerRunnableLanguage,
+  isTextFileCandidate,
+} from '../utils/codeAnalyzer';
+import {
   extractDocxTextFromDataUrl,
   FILE_KIND_OPTIONS,
   fmtSize,
+  isCodeStudioFile,
   isEditableTextFile,
   languageFor,
 } from '../utils/fileHelpers';
 import { isCombinedPortalFile } from '../utils/it111Portals';
-import { isSafePdfUrl } from '../utils/workspaceRecovery';
+import { isSafePdfUrl, resolveAssetUrl } from '../utils/workspaceRecovery';
 import type { CustomFolder, ModalState, Subject, WorkspaceFile } from '../types/workspace';
 import { ReviewStudioModal } from './ReviewStudioModal';
 import { TeamCreditsSection } from './TeamCreditsSection';
 import { WebStudioModal } from './WebStudioModal';
+
+function formatTimestamp(value?: string): string {
+  if (!value) return '—';
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? '—' : parsed.toLocaleString();
+}
 
 interface ModalLayerProps {
   modal: ModalState;
@@ -61,6 +78,17 @@ interface ModalLayerProps {
   onCancelSensitive: () => void;
   onSwitchToMenuAction: (next: ModalState) => void;
   onOpenSubject?: (subjectName: string) => void;
+  onConvertTextFile?: (
+    id: number,
+    options: {
+      targetLanguage: string;
+      targetName: string;
+      createCopy: boolean;
+      runAfter: boolean;
+      stdin?: string;
+    }
+  ) => void;
+  activeFileIsReadOnly?: boolean;
   onToast?: (msg: string) => void;
 }
 
@@ -94,6 +122,8 @@ export function ModalLayer({
   onCancelSensitive,
   onSwitchToMenuAction,
   onOpenSubject,
+  onConvertTextFile,
+  activeFileIsReadOnly = false,
   onToast,
 }: ModalLayerProps) {
   const [folderName, setFolderName] = useState('');
@@ -112,8 +142,31 @@ export function ModalLayer({
   const [sensitivePassword, setSensitivePassword] = useState('');
   const [sensitiveError, setSensitiveError] = useState('');
   const [showTransferList, setShowTransferList] = useState(false);
+  const [convertLang, setConvertLang] = useState('c');
+  const [convertName, setConvertName] = useState('');
+  const [convertCopy, setConvertCopy] = useState(false);
+  const [convertStdin, setConvertStdin] = useState('');
 
   const modalDocId = modal?.type === 'document' ? modal.id : null;
+  const modalKey = modal
+    ? `${modal.type}:${'id' in modal ? modal.id : 'folder' in modal ? modal.folder || '' : ''}`
+    : '';
+  const modalType = modal?.type ?? null;
+
+  useEffect(() => {
+    if (!modalType) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      if (modalType === 'verify-sensitive') {
+        onCancelSensitive();
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalType, onClose, onCancelSensitive]);
 
   useEffect(() => {
     if (!modal) return;
@@ -145,12 +198,31 @@ export function ModalLayer({
       setSensitivePassword('');
       setSensitiveError('');
     }
-  }, [modal, files, folders]);
+    // Reset modal inputs only when opening a different modal or target item.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modalKey]);
 
   const quickActionsId = modal?.type === 'quick-actions' ? modal.id : null;
   useEffect(() => {
     setShowTransferList(false);
   }, [quickActionsId]);
+
+  const convertModalId = modal?.type === 'convert-txt' ? modal.id : null;
+  const convertFileReady =
+    convertModalId !== null && files.some((x) => x.id === convertModalId);
+  useEffect(() => {
+    if (convertModalId === null || !convertFileReady) return;
+    const f = files.find((x) => x.id === convertModalId);
+    if (!f) return;
+    const analysis = analyzeTextAsCode(f.content || '', f.file_name);
+    const initialLang = analysis.language !== 'plaintext' ? analysis.language : 'c';
+    setConvertLang(initialLang);
+    setConvertName(buildConvertedFileName(f.file_name, initialLang));
+    setConvertCopy(Boolean(f.isReadOnly));
+    setConvertStdin('');
+    // Initialize only when opening a different file in the converter modal or when it loads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [convertModalId, convertFileReady]);
 
   useEffect(() => {
     if (modalDocId === null) {
@@ -318,15 +390,19 @@ export function ModalLayer({
     const it111Files = it111Items.length;
     const it111Portals = it111Items.filter(isCombinedPortalFile).length;
     const it111Pdfs = it111Items.filter((f) => f.file_type === 'pdf').length;
+    const it111Locked = it111Items.filter((f) => f.isBuiltIn).length;
+    const it111LockedSuffix = it111Locked > 0 ? ` · ${it111Locked} locked` : '';
     const it111Summary =
       it111Portals > 0
         ? `${it111Portals} ${it111Portals === 1 ? 'portal' : 'portals'} · ${it111Pdfs} ${it111Pdfs === 1 ? 'PDF' : 'PDFs'}${
             it111Files > it111Portals + it111Pdfs
               ? ` · ${it111Files - it111Portals - it111Pdfs} other`
               : ''
-          }`
-        : `${it111Files} ${it111Files === 1 ? 'file' : 'files'} · Course library`;
-    const it112Files = files.filter((f) => f.subject === 'IT112').length;
+          }${it111LockedSuffix}`
+        : `${it111Files} ${it111Files === 1 ? 'file' : 'files'}${it111LockedSuffix} · Course library`;
+    const it112Items = files.filter((f) => f.subject === 'IT112');
+    const it112Files = it112Items.length;
+    const it112Locked = it112Items.filter((f) => f.isBuiltIn).length;
     return (
       <div
         className="fixed inset-0 z-50 grid place-items-center bg-black/55 p-4 backdrop-blur-[2px]"
@@ -406,7 +482,8 @@ export function ModalLayer({
                     IT112
                   </div>
                   <div className="font-mono text-xs text-[#575147] dark:text-[#a39d91]">
-                    {it112Files} {it112Files === 1 ? 'file' : 'files'} · Course library
+                    {it112Files} {it112Files === 1 ? 'file' : 'files'}
+                    {it112Locked > 0 ? ` · ${it112Locked} locked` : ''} · Course library
                   </div>
                 </div>
                 <span className="font-mono text-xs font-semibold text-[#8f5b06] dark:text-[#eab347]">
@@ -681,6 +758,8 @@ export function ModalLayer({
   }
 
   if (modal.type === 'rename') {
+    const f = files.find((x) => x.id === modal.id);
+    const isReadOnly = Boolean(f?.isReadOnly);
     return (
       <div
         className="fixed inset-0 z-50 grid place-items-center bg-black/55 p-4 backdrop-blur-[2px]"
@@ -692,6 +771,7 @@ export function ModalLayer({
           className="ios-card w-full max-w-md overflow-hidden"
           onSubmit={(e) => {
             e.preventDefault();
+            if (isReadOnly) return;
             onRenameFile(modal.id, renameText);
           }}
         >
@@ -720,14 +800,24 @@ export function ModalLayer({
             <h2 className="mt-1 font-display text-xl font-bold text-[#181715] dark:text-[#f0ece2]">
               Rename file
             </h2>
+            {isReadOnly && (
+              <div className="mt-4 flex items-center gap-2 rounded-lg border border-[#8f5b06]/35 bg-[#f4e8ca]/75 px-3 py-2.5 text-xs font-medium text-[#4b2f00] dark:border-[#eab347]/35 dark:bg-[#272011] dark:text-[#f4d48c]">
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  This built-in file is locked read-only and cannot be renamed. Copy it to another folder to edit a copy.
+                </span>
+              </div>
+            )}
             <label className="mt-5 block text-xs font-semibold text-[#3f3a32] dark:text-[#cfc8bb]">
               File name
               <input
                 required
+                disabled={isReadOnly}
+                readOnly={isReadOnly}
                 maxLength={180}
                 value={renameText}
                 onChange={(e) => setRenameText(e.target.value)}
-                className="retro-input mt-1.5 w-full px-3 py-2 text-sm"
+                className="retro-input mt-1.5 w-full px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
               />
             </label>
             <div className="mt-5 flex justify-end gap-2">
@@ -736,11 +826,13 @@ export function ModalLayer({
                 onClick={onClose}
                 className="retro-btn-secondary px-4 py-2 text-xs"
               >
-                Cancel
+                {isReadOnly ? 'Close' : 'Cancel'}
               </button>
-              <button type="submit" className="retro-btn-amber px-4 py-2 text-xs">
-                Save name
-              </button>
+              {!isReadOnly && (
+                <button type="submit" className="retro-btn-amber px-4 py-2 text-xs">
+                  Save name
+                </button>
+              )}
             </div>
           </div>
         </form>
@@ -973,6 +1065,7 @@ export function ModalLayer({
     if (!f) return null;
     const isPortal = isCombinedPortalFile(f);
     const isBuiltIn = Boolean(f.isBuiltIn);
+    const isReadOnly = Boolean(f.isReadOnly);
     const currentFolder = f.subject || 'Personal workspace';
     const destinations = Array.from(
       new Set([
@@ -1057,6 +1150,16 @@ export function ModalLayer({
                   <span className="font-mono text-[11px] opacity-80">Save copy</span>
                 </span>
               </button>
+              {isTextFileCandidate(f) && onConvertTextFile && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchToMenuAction({ type: 'convert-txt', id: f.id })}
+                  className="retro-btn-secondary w-full px-4 py-2.5 text-xs"
+                >
+                  <FileCode2 className="h-4 w-4 text-[#8f5b06] dark:text-[#eab347]" />
+                  <span>Analyze &amp; convert .txt to code</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1135,8 +1238,16 @@ export function ModalLayer({
               </button>
               <button
                 type="button"
-                onClick={() => onSwitchToMenuAction({ type: 'rename', id: f.id })}
-                className="flex flex-col items-center gap-1 rounded-md border border-[#23201b]/20 bg-[#fbf8f2] px-2 py-2 text-[11px] font-semibold text-[#181715] transition hover:border-[#8f5b06] hover:bg-[#efe7d5] dark:border-[#2e323b] dark:bg-[#14161a] dark:text-[#f0ece2] dark:hover:border-[#eab347]/70"
+                disabled={isReadOnly}
+                title={isReadOnly ? 'Locked built-in files cannot be renamed' : 'Rename file'}
+                onClick={() => {
+                  if (!isReadOnly) onSwitchToMenuAction({ type: 'rename', id: f.id });
+                }}
+                className={`flex flex-col items-center gap-1 rounded-md border border-[#23201b]/20 bg-[#fbf8f2] px-2 py-2 text-[11px] font-semibold text-[#181715] transition dark:border-[#2e323b] dark:bg-[#14161a] dark:text-[#f0ece2] ${
+                  isReadOnly
+                    ? 'cursor-not-allowed opacity-45'
+                    : 'hover:border-[#8f5b06] hover:bg-[#efe7d5] dark:hover:border-[#eab347]/70'
+                }`}
               >
                 <Pencil className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
                 <span>Rename</span>
@@ -1161,8 +1272,12 @@ export function ModalLayer({
 
             {isBuiltIn ? (
               <div className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-md border border-[#8f5b06]/30 bg-[#f4e8ca]/60 px-3 py-2 text-xs font-semibold text-[#754904] dark:border-[#eab347]/30 dark:bg-[#272011] dark:text-[#f4c96b]">
-                <Lock className="h-3.5 w-3.5" />
-                <span>Locked file — cannot be deleted</span>
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {isReadOnly
+                    ? 'Locked built-in file — cannot be deleted, renamed, or edited'
+                    : 'Locked file — cannot be deleted'}
+                </span>
               </div>
             ) : (
               <button
@@ -1184,16 +1299,32 @@ export function ModalLayer({
     const f = files.find((x) => x.id === modal.id);
     const isPortal = Boolean(f && isCombinedPortalFile(f));
     const isLocked = Boolean(f?.isBuiltIn);
+    const isReadOnly = Boolean(f?.isReadOnly);
     const actions: Array<[string, () => void]> = [
-      [isPortal ? 'Open website' : 'Open / Edit', () => onOpenFile(modal.id)],
+      [isPortal ? 'Open website' : isReadOnly ? 'Open / View' : 'Open / Edit', () => onOpenFile(modal.id)],
       ...(f && isEditableTextFile(f) && !f.assetUrl
-        ? ([['Edit in Code Studio', () => onOpenInCodeStudio(modal.id)]] as Array<
+        ? ([
+            [
+              isReadOnly ? 'Open in Code Studio' : 'Edit in Code Studio',
+              () => onOpenInCodeStudio(modal.id),
+            ],
+          ] as Array<[string, () => void]>)
+        : []),
+      ...(f && isTextFileCandidate(f) && onConvertTextFile
+        ? ([
+            [
+              'Analyze & convert to code',
+              () => onSwitchToMenuAction({ type: 'convert-txt', id: modal.id }),
+            ],
+          ] as Array<[string, () => void]>)
+        : []),
+      [isLocked ? 'Copy to folder' : 'Move to folder', () => onSwitchToMenuAction({ type: 'move', id: modal.id })],
+      ...(!isReadOnly ? ([['Save', () => onSaveFile(modal.id)]] as Array<[string, () => void]>) : []),
+      ...(!isReadOnly
+        ? ([['Rename', () => onSwitchToMenuAction({ type: 'rename', id: modal.id })]] as Array<
             [string, () => void]
           >)
         : []),
-      ['Move to folder', () => onSwitchToMenuAction({ type: 'move', id: modal.id })],
-      ['Save', () => onSaveFile(modal.id)],
-      ['Rename', () => onSwitchToMenuAction({ type: 'rename', id: modal.id })],
       ['Download', () => onDownloadFile(modal.id)],
       ['Share', () => onSwitchToMenuAction({ type: 'share', id: modal.id })],
       ['Properties', () => onSwitchToMenuAction({ type: 'properties', id: modal.id })],
@@ -1222,7 +1353,7 @@ export function ModalLayer({
               {isLocked ? (
                 <div className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium text-[#754904] dark:text-[#f4c96b]">
                   <Lock className="h-3.5 w-3.5 shrink-0" />
-                  <span>Locked (cannot delete)</span>
+                  <span>{isReadOnly ? 'Locked (read-only)' : 'Locked (cannot delete)'}</span>
                 </div>
               ) : (
                 <button
@@ -1294,7 +1425,7 @@ export function ModalLayer({
                 onClick={() => onShareFileWithDevice(modal.id)}
                 className="retro-btn-amber w-full px-4 py-2.5 text-sm"
               >
-                Share file with apps on this device
+                Share file using this device
               </button>
               <button
                 type="button"
@@ -1343,6 +1474,11 @@ export function ModalLayer({
         onMoveFile={(id) => onSwitchToMenuAction({ type: 'move', id })}
         onDownloadFile={onDownloadFile}
         onOpenInCodeStudio={onOpenInCodeStudio}
+        onConvertTextFile={
+          onConvertTextFile
+            ? (id) => onSwitchToMenuAction({ type: 'convert-txt', id })
+            : undefined
+        }
         onToast={onToast || (() => {})}
       />
     );
@@ -1374,9 +1510,10 @@ export function ModalLayer({
           ? f.content
           : f?.assetUrl || null
         : null;
-    const pdfSrc = isSafePdfUrl(rawPdfSrc) ? rawPdfSrc : null;
+    const pdfSrc = isSafePdfUrl(rawPdfSrc) ? resolveAssetUrl(rawPdfSrc) : null;
     const editable = Boolean(f && isEditableTextFile(f));
-    const isDirty = Boolean(f && editable && docText !== (f.content || ''));
+    const isReadOnly = Boolean(f?.isReadOnly);
+    const isDirty = Boolean(f && editable && !isReadOnly && docText !== (f.content || ''));
     const lineCount = docText ? docText.split('\n').length : 0;
 
     return (
@@ -1397,10 +1534,14 @@ export function ModalLayer({
                   {editable && (
                     <span
                       className={`font-mono text-[11px] font-medium ${
-                        isDirty ? 'text-[#f4c96b]' : 'text-[#5cc2ae]'
+                        isReadOnly
+                          ? 'text-[#f4c96b]'
+                          : isDirty
+                          ? 'text-[#f4c96b]'
+                          : 'text-[#5cc2ae]'
                       }`}
                     >
-                      · {isDirty ? 'Unsaved changes' : 'Saved'}
+                      · {isReadOnly ? 'Read-only' : isDirty ? 'Unsaved changes' : 'Saved'}
                     </span>
                   )}
                 </div>
@@ -1414,20 +1555,33 @@ export function ModalLayer({
             <div className="flex flex-wrap items-center gap-2">
               {f && editable && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => onOpenInCodeStudio(f.id)}
-                    className="rounded-md border border-[#353943] bg-[#202329] px-3 py-1.5 text-xs font-semibold text-[#f0ece2] transition hover:border-[#eab347]/70 hover:bg-[#282c34]"
-                  >
-                    Open in Code Studio
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateFileContent(f.id, docText)}
-                    className="retro-btn-amber px-3.5 py-1.5 text-xs"
-                  >
-                    Save changes
-                  </button>
+                  {isTextFileCandidate(f) && onConvertTextFile && (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchToMenuAction({ type: 'convert-txt', id: f.id })}
+                      className="rounded-md border border-[#eab347]/60 bg-[#2a2212] px-3 py-1.5 text-xs font-semibold text-[#f4c96b] transition hover:bg-[#352b17]"
+                    >
+                      Convert to code
+                    </button>
+                  )}
+                  {isCodeStudioFile(f) && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenInCodeStudio(f.id)}
+                      className="rounded-md border border-[#353943] bg-[#202329] px-3 py-1.5 text-xs font-semibold text-[#f0ece2] transition hover:border-[#eab347]/70 hover:bg-[#282c34]"
+                    >
+                      Open in Code Studio
+                    </button>
+                  )}
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateFileContent(f.id, docText)}
+                      className="retro-btn-amber px-3.5 py-1.5 text-xs"
+                    >
+                      Save changes
+                    </button>
+                  )}
                 </>
               )}
               {f && (
@@ -1437,7 +1591,7 @@ export function ModalLayer({
                     onClick={() => onSwitchToMenuAction({ type: 'move', id: f.id })}
                     className="rounded-md border border-[#353943] bg-[#202329] px-3 py-1.5 text-xs font-semibold text-[#f0ece2] transition hover:border-[#eab347]/70 hover:bg-[#282c34]"
                   >
-                    Move
+                    {f.isBuiltIn ? 'Copy' : 'Move'}
                   </button>
                   <button
                     type="button"
@@ -1468,9 +1622,12 @@ export function ModalLayer({
             ) : f && editable ? (
               <div className="mx-auto flex h-full max-w-4xl flex-col overflow-hidden rounded-lg border border-[#31353e] bg-[#0e1014]">
                 <textarea
-                  aria-label={`Edit ${f.file_name}`}
-                  value={docText}
-                  onChange={(e) => setDocText(e.target.value)}
+                  aria-label={`${isReadOnly ? 'View' : 'Edit'} ${f.file_name}`}
+                  readOnly={isReadOnly}
+                  value={isReadOnly ? f.content || '' : docText}
+                  onChange={(e) => {
+                    if (!isReadOnly) setDocText(e.target.value);
+                  }}
                   placeholder="Start typing inside this file..."
                   className="retro-screen font-mono min-h-[420px] flex-1 resize-none p-6 text-sm leading-6 text-[#efe9db] caret-[#eab347] outline-none placeholder:text-[#6f6a60]"
                 />
@@ -1478,7 +1635,11 @@ export function ModalLayer({
                   <span>
                     {lineCount} {lineCount === 1 ? 'line' : 'lines'} · {docText.length} chars
                   </span>
-                  <span>Edit above and click Save changes to update this file</span>
+                  <span>
+                    {isReadOnly
+                      ? 'Read-only built-in file — cannot be edited or overwritten'
+                      : 'Edit above and click Save changes to update this file'}
+                  </span>
                 </div>
               </div>
             ) : (
@@ -1499,17 +1660,19 @@ export function ModalLayer({
                       >
                         Download file
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const starter = extractedDocxText || `# ${f.file_name}\n\n`;
-                          onUpdateFileContent(f.id, starter);
-                          setDocText(starter);
-                        }}
-                        className="rounded-lg border-[1.5px] border-[#23201b] bg-[#fbf8f2] px-4 py-2 text-xs font-semibold text-[#181715] transition hover:bg-[#efe7d5]"
-                      >
-                        {extractedDocxText ? 'Convert extracted text to editable note' : 'Replace with editable text note'}
-                      </button>
+                      {!isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const starter = extractedDocxText || `# ${f.file_name}\n\n`;
+                            onUpdateFileContent(f.id, starter);
+                            setDocText(starter);
+                          }}
+                          className="rounded-lg border-[1.5px] border-[#23201b] bg-[#fbf8f2] px-4 py-2 text-xs font-semibold text-[#181715] transition hover:bg-[#efe7d5]"
+                        >
+                          {extractedDocxText ? 'Convert extracted text to editable note' : 'Replace with editable text note'}
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1583,8 +1746,16 @@ export function ModalLayer({
       ['Size', fmtSize(f.file_size || 0)],
       ['Subject / Folder', f.subject || 'Personal workspace'],
       ['Source device', f.source_device || 'Workspace Editor'],
-      ['Created', f.created_at || '—'],
-      ['Modified', f.updated_at || '—'],
+      ['Created', formatTimestamp(f.created_at)],
+      ['Modified', formatTimestamp(f.updated_at)],
+      [
+        'Protection',
+        f.isReadOnly
+          ? 'Locked · Built-in (read-only)'
+          : f.isBuiltIn
+          ? 'Locked · Built-in (cannot delete)'
+          : 'Unlocked · Editable',
+      ],
     ];
     return (
       <div
@@ -1679,17 +1850,26 @@ export function ModalLayer({
             <div className="mt-5 space-y-2.5">
               <button
                 type="button"
+                disabled={activeFileIsReadOnly}
                 onClick={() => {
+                  if (activeFileIsReadOnly) return;
                   onSaveEditor();
                   onClose();
                 }}
-                className="w-full rounded-lg border-[1.5px] border-[#23201b]/25 bg-[#fbf8f2] p-3.5 text-left transition hover:border-[#8f5b06] hover:bg-[#efe7d5] dark:border-[#31353e] dark:bg-[#131519] dark:hover:border-[#eab347]/70 dark:hover:bg-[#1e2128]"
+                className={`w-full rounded-lg border-[1.5px] border-[#23201b]/25 bg-[#fbf8f2] p-3.5 text-left transition dark:border-[#31353e] dark:bg-[#131519] ${
+                  activeFileIsReadOnly
+                    ? 'cursor-not-allowed opacity-55'
+                    : 'hover:border-[#8f5b06] hover:bg-[#efe7d5] dark:hover:border-[#eab347]/70 dark:hover:bg-[#1e2128]'
+                }`}
               >
-                <div className="text-sm font-semibold text-[#181715] dark:text-[#f0ece2]">
-                  This workspace
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-[#181715] dark:text-[#f0ece2]">
+                  {activeFileIsReadOnly && <Lock className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />}
+                  <span>This workspace</span>
                 </div>
                 <div className="mt-0.5 text-xs text-[#575147] dark:text-[#a39d91]">
-                  Save to this browser’s local database.
+                  {activeFileIsReadOnly
+                    ? 'Locked built-in files cannot be overwritten. Download a copy below.'
+                    : 'Save to this browser’s local database.'}
                 </div>
               </button>
               <button
@@ -1863,6 +2043,196 @@ export function ModalLayer({
               >
                 {modal.confirmLabel}
               </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (modal.type === 'convert-txt') {
+    const f = files.find((x) => x.id === modal.id);
+    if (!f) return null;
+    const analysis = analyzeTextAsCode(f.content || '', f.file_name);
+    const isReadOnly = Boolean(f.isReadOnly);
+    const targetSpec = getLanguageSpec(convertLang);
+    const runnable = isLanguageRunnable(convertLang);
+    const canSubmit = Boolean(convertName.trim() && onConvertTextFile);
+    const submitConversion = (runAfter: boolean) => {
+      if (!canSubmit || !onConvertTextFile) return;
+      onConvertTextFile(f.id, {
+        targetLanguage: convertLang,
+        targetName: convertName.trim(),
+        createCopy: isReadOnly ? true : convertCopy,
+        runAfter,
+        stdin: convertStdin,
+      });
+    };
+
+    return (
+      <div
+        className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/55 p-4 backdrop-blur-[2px]"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div className="ios-card w-full max-w-lg overflow-hidden">
+          <div className="retro-chrome-bar">
+            <div className="flex items-center gap-2">
+              <span className="retro-pip-accent" />
+              <span className="retro-pip" />
+              <span className="retro-pip" />
+              <span className="ml-1 font-mono text-[11px] font-medium text-[#575147] dark:text-[#a39d91]">
+                Code analyzer &amp; converter
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={onClose}
+              className="rounded-md p-1 text-[#575147] transition hover:bg-[#d8cfc0] hover:text-[#181715] dark:text-[#a39d91] dark:hover:bg-[#262a33] dark:hover:text-[#f0ece2]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="space-y-4 p-6">
+            <div>
+              <div className="font-mono text-xs font-semibold text-[#8f5b06] dark:text-[#eab347]">
+                Convert .txt to code
+              </div>
+              <h2 className="mt-1 truncate font-display text-xl font-bold text-[#181715] dark:text-[#f0ece2]">
+                {f.file_name}
+              </h2>
+              <div className="mt-0.5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+                {f.subject || 'Personal workspace'} · {fmtSize(f.file_size || 0)}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[#23201b]/20 bg-[#efe9dc] p-3.5 text-xs dark:border-[#2e323b] dark:bg-[#131519]">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="font-semibold text-[#181715] dark:text-[#f0ece2]">
+                  {analysis.language !== 'plaintext'
+                    ? `Detected: ${analysis.label} (.${analysis.extension})`
+                    : 'No specific programming language detected'}
+                </span>
+                <span className="font-mono text-[11px] capitalize text-[#754904] dark:text-[#f4c96b]">
+                  {analysis.confidence} match
+                </span>
+              </div>
+              <p className="mt-1 text-[#4a443b] dark:text-[#b5afa2]">
+                {analysis.reasons.join(' · ')}
+              </p>
+              <div className="mt-2 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+                Runtime: {targetSpec.runtimeLabel}
+              </div>
+              {analysis.needsInput && (
+                <div className="mt-1.5 font-mono text-[11px] text-[#754904] dark:text-[#f4c96b]">
+                  Reads {analysis.inputCount} user{' '}
+                  {analysis.inputCount === 1 ? 'input' : 'inputs'}
+                  {analysis.inputPrompts.length > 0
+                    ? ` (${analysis.inputPrompts.slice(0, 3).join(', ')}${
+                        analysis.inputPrompts.length > 3 ? '…' : ''
+                      })`
+                    : ''}
+                </div>
+              )}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-semibold text-[#3f3a32] dark:text-[#cfc8bb]">
+                Target language
+                <select
+                  value={convertLang}
+                  onChange={(e) => {
+                    const nextLang = e.target.value;
+                    setConvertLang(nextLang);
+                    setConvertName(buildConvertedFileName(f.file_name, nextLang));
+                  }}
+                  className="retro-input mt-1.5 w-full px-3 py-2 text-xs font-medium"
+                >
+                  {FILE_KIND_OPTIONS.filter(([id]) => id !== 'plaintext').map(([id, label]) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="text-xs font-semibold text-[#3f3a32] dark:text-[#cfc8bb]">
+                New file name
+                <input
+                  value={convertName}
+                  maxLength={180}
+                  onChange={(e) => setConvertName(e.target.value)}
+                  className="retro-input font-mono mt-1.5 w-full px-3 py-2 text-xs"
+                />
+              </label>
+            </div>
+
+            {isReadOnly ? (
+              <div className="flex items-center gap-2 rounded-lg border border-[#8f5b06]/30 bg-[#f4e8ca]/60 px-3 py-2 text-xs text-[#4b2f00] dark:border-[#eab347]/30 dark:bg-[#272011] dark:text-[#f4d48c]">
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  This built-in file is locked read-only. Converting saves a new editable copy and leaves the original untouched.
+                </span>
+              </div>
+            ) : (
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-[#3f3a32] dark:text-[#cfc8bb]">
+                <input
+                  type="checkbox"
+                  checked={convertCopy}
+                  onChange={(e) => setConvertCopy(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#23201b]/40 accent-[#8f5b06] dark:accent-[#eab347]"
+                />
+                <span>Keep original {f.file_name} and save as a new copy</span>
+              </label>
+            )}
+
+            {analysis.needsInput && runnable && isServerRunnableLanguage(convertLang) && (
+              <label className="block text-xs font-semibold text-[#3f3a32] dark:text-[#cfc8bb]">
+                Program input (optional, one value per line)
+                <textarea
+                  rows={Math.min(4, Math.max(2, analysis.inputCount))}
+                  value={convertStdin}
+                  onChange={(e) => setConvertStdin(e.target.value)}
+                  placeholder={
+                    analysis.inputPrompts.length > 0
+                      ? analysis.inputPrompts.map((_, i) => `Value ${i + 1}`).join('\n')
+                      : 'Enter input values for Convert & Run...'
+                  }
+                  className="retro-input font-mono mt-1.5 w-full px-3 py-2 text-xs"
+                />
+              </label>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t ios-line pt-4">
+              <button
+                type="button"
+                onClick={onClose}
+                className="retro-btn-secondary px-3.5 py-2 text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!canSubmit}
+                onClick={() => submitConversion(false)}
+                className="retro-btn-amber px-4 py-2 text-xs disabled:opacity-50"
+              >
+                <FileCode2 className="h-3.5 w-3.5" />
+                <span>Convert &amp; Open</span>
+              </button>
+              {runnable && (
+                <button
+                  type="button"
+                  disabled={!canSubmit}
+                  onClick={() => submitConversion(true)}
+                  className="retro-btn-primary px-4 py-2 text-xs disabled:opacity-50"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Convert &amp; Run</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

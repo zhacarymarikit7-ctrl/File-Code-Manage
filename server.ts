@@ -211,7 +211,8 @@ function runProcess(
     if (child.stdin) {
       child.stdin.on('error', () => undefined);
       if (options.stdin) {
-        child.stdin.write(options.stdin);
+        const payload = options.stdin.endsWith('\n') ? options.stdin : `${options.stdin}\n`;
+        child.stdin.write(payload);
       }
       child.stdin.end();
     }
@@ -330,11 +331,14 @@ async function startServer() {
         const binPath = path.join(tmpDir, 'program');
         await fs.writeFile(srcPath, code, 'utf8');
 
-        const compileRes = await runProcess(
-          compiler,
-          ['-Wall', '-Wextra', srcPath, '-o', binPath],
-          { cwd: tmpDir, timeoutMs: 8000 }
-        );
+        const compileArgs =
+          language === 'c'
+            ? ['-Wall', '-Wextra', srcPath, '-o', binPath, '-lm']
+            : ['-Wall', '-Wextra', srcPath, '-o', binPath];
+        const compileRes = await runProcess(compiler, compileArgs, {
+          cwd: tmpDir,
+          timeoutMs: 8000,
+        });
 
         const compilerOutput = [compileRes.stdout, compileRes.stderr]
           .filter(Boolean)
@@ -616,6 +620,10 @@ conn.close()
         await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
       }
     }
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (!IS_PROD) {

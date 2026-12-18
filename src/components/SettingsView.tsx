@@ -6,6 +6,7 @@ import {
   Clock,
   Cloud,
   CloudOff,
+  Globe,
   GraduationCap,
   HardDrive,
   Laptop,
@@ -19,10 +20,13 @@ import {
 } from 'lucide-react';
 import { FileIconBadge } from './FileIconBadge';
 import { useLongPressList } from '../hooks/useLongPress';
+import { APP_VERSION_LABEL } from '../utils/appVersion';
 import { fmtSize, MAX_WORKSPACE_BYTES, timeAgo } from '../utils/fileHelpers';
+import { getSeasonLabel, resolveSeasonalTheme, SEASONAL_THEMES } from '../utils/seasonalThemes';
 import type {
   ActivityEntry,
   DeviceConnection,
+  SeasonalThemeId,
   SettingsTab,
   UserProfile,
   WorkspaceFile,
@@ -36,6 +40,7 @@ interface SettingsViewProps {
   activity: ActivityEntry[];
   devices: DeviceConnection[];
   theme: 'light' | 'dark';
+  seasonalTheme: SeasonalThemeId;
   background: '' | 'Subtle Dot Matrix';
   dbReady: boolean;
   dbError: string;
@@ -46,6 +51,7 @@ interface SettingsViewProps {
   onSaveProfile: (updated: UserProfile) => void;
   onUploadAvatar: (file: File) => void;
   onSetTheme: (theme: 'light' | 'dark') => void;
+  onSetSeasonalTheme: (season: SeasonalThemeId) => void;
   onSetBackground: (bg: '' | 'Subtle Dot Matrix') => void;
   onRequestPersistentStorage: () => void;
   onExportData: () => void;
@@ -72,6 +78,7 @@ export function SettingsView({
   activity,
   devices,
   theme,
+  seasonalTheme,
   background,
   dbReady,
   dbError,
@@ -82,6 +89,7 @@ export function SettingsView({
   onSaveProfile,
   onUploadAvatar,
   onSetTheme,
+  onSetSeasonalTheme,
   onSetBackground,
   onRequestPersistentStorage,
   onExportData,
@@ -195,21 +203,21 @@ export function SettingsView({
     <div className="space-y-6">
       <div className="border-b ios-line pb-4">
         <div className="font-mono text-xs font-semibold text-[#8f5b06] dark:text-[#eab347]">
-          Preferences &amp; profile
+          Website preferences &amp; profile
         </div>
         <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2]">
           {activeTab === 'account'
             ? 'Account Profile'
             : activeTab === 'privacy'
             ? 'Privacy & Information'
-            : 'Settings'}
+            : 'Website Settings'}
         </h1>
         <p className="mt-1.5 text-sm text-[#575147] dark:text-[#a39d91]">
           {activeTab === 'account'
-            ? 'Your profile appears first. Scroll down or choose a setting below to customize your workspace.'
+            ? 'Your profile appears first. Scroll down or choose a setting below to customize your website workspace.'
             : activeTab === 'privacy'
-            ? 'Edit your account details here and manage workspace privacy. Your first and last name are locked.'
-            : 'Manage your workspace appearance, local storage, security, and device tools.'}
+            ? 'Edit your account details here and manage website privacy. Your first and last name are locked.'
+            : 'Manage this website’s appearance, seasonal themes, browser storage, security, and device import tools.'}
         </p>
       </div>
 
@@ -555,6 +563,10 @@ export function SettingsView({
               </button>
             ))}
           </div>
+          <div className="ios-line mt-2.5 flex items-center gap-2 border-t px-3 pb-1 pt-2.5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+            <Globe className="h-3.5 w-3.5 shrink-0 text-[#8f5b06] dark:text-[#eab347]" />
+            <span className="truncate">Studyspace Website · {APP_VERSION_LABEL}</span>
+          </div>
         </nav>
 
         <div className="min-w-0 space-y-5">
@@ -784,13 +796,13 @@ export function SettingsView({
                 Appearance
               </h2>
               <p className="mt-1 text-sm text-[#575147] dark:text-[#a39d91]">
-                Choose your preferred workspace theme and background pattern.
+                Choose this website’s light or dark mode, seasonal color palette, and canvas pattern.
               </p>
 
-              <div className="mt-6 space-y-5">
+              <div className="mt-6 space-y-6">
                 <div>
                   <div className="text-xs font-semibold text-[#3f3a32] dark:text-[#cfc8bb]">
-                    Theme
+                    Brightness mode
                   </div>
                   <div className="mt-2 flex gap-2">
                     {(['light', 'dark'] as const).map((mode) => (
@@ -805,6 +817,61 @@ export function SettingsView({
                         {mode} mode
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="text-xs font-semibold text-[#3f3a32] dark:text-[#cfc8bb]">
+                      Seasonal theme
+                    </div>
+                    {seasonalTheme === 'auto' && (
+                      <span className="font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+                        Currently active: {getSeasonLabel(resolveSeasonalTheme('auto'))}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-2.5 grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+                    {SEASONAL_THEMES.map((option) => {
+                      const active = seasonalTheme === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => onSetSeasonalTheme(option.id)}
+                          className={`flex flex-col rounded-lg border-[1.5px] p-3 text-left transition ${
+                            active
+                              ? 'border-[#181715] bg-[#efe7d5] shadow-[2px_2px_0_rgba(24,23,21,0.24)] dark:border-[#eab347] dark:bg-[#23262e] dark:shadow-none'
+                              : 'border-[#23201b]/20 bg-[#fbf8f2] hover:border-[#8f5b06] hover:bg-[#f2ebdb] dark:border-[#2e323b] dark:bg-[#14161a] dark:hover:border-[#eab347]/65 dark:hover:bg-[#1d2027]'
+                          }`}
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <div
+                              className="flex h-4 w-16 overflow-hidden rounded-[3px] border border-[#181715]/30 dark:border-white/15"
+                              aria-hidden="true"
+                            >
+                              {option.swatches.map((swatchClass, idx) => (
+                                <span
+                                  key={idx}
+                                  data-swatch="true"
+                                  className={`h-full flex-1 ${swatchClass}`}
+                                />
+                              ))}
+                            </div>
+                            {active && (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-[#8f5b06] dark:text-[#eab347]" />
+                            )}
+                          </div>
+                          <div className="mt-2.5 text-xs font-bold text-[#181715] dark:text-[#f0ece2]">
+                            {option.label}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[#575147] dark:text-[#a39d91]">
+                            {option.description}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -837,24 +904,24 @@ export function SettingsView({
                 Storage management
               </h2>
               <p className="mt-1 font-mono text-xs text-[#575147] dark:text-[#a39d91]">
-                Files and workspace records saved in this browser · 100 MB workspace limit
+                Website files and records saved in your browser · 100 MB website storage limit
               </p>
 
               <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#23201b]/20 bg-[#efe9dc] p-4 dark:border-[#2e323b] dark:bg-[#131519]">
                 <div>
                   <div className="text-sm font-semibold text-[#181715] dark:text-[#f0ece2]">
                     {dbReady
-                      ? 'Local database connected'
+                      ? 'Browser database connected'
                       : dbError
                       ? 'Browser database unavailable'
-                      : 'Connecting to local database…'}
+                      : 'Connecting to browser database…'}
                   </div>
                   <div className="mt-1 text-xs text-[#575147] dark:text-[#a39d91]">
                     {dbReady
                       ? persistentStorage
-                        ? 'Browser storage persistence is enabled.'
-                        : 'Saved in IndexedDB on this device.'
-                      : dbError || 'Opening your workspace database.'}
+                        ? 'Browser storage persistence is enabled for this website.'
+                        : 'Saved in this website’s browser storage (IndexedDB).'
+                      : dbError || 'Opening your website database.'}
                   </div>
                 </div>
                 <button
@@ -941,7 +1008,7 @@ export function SettingsView({
                 Workspace activity
               </h2>
               <p className="mb-4 mt-1 text-xs text-[#575147] dark:text-[#a39d91]">
-                Recent file imports, edits, and workspace actions on this device.
+                Recent file imports, edits, and actions on this website.
               </p>
               {activity.length > 0 ? (
                 <div className="divide-y divide-[#23201b]/15 dark:divide-[#2c3038]">
@@ -974,28 +1041,67 @@ export function SettingsView({
           )}
 
           {activeTab === 'security' && (
-            <div className="ios-card space-y-4 p-6">
-              <h2 className="font-display text-xl font-bold text-[#181715] dark:text-[#f0ece2]">
-                Workspace security
-              </h2>
-              <p className="text-xs leading-6 text-[#575147] dark:text-[#a39d91]">
-                Your name is locked against edits, and account details can only be updated inside Privacy &amp; Information. Secret folder access requires your local workspace password whenever a local account is configured.
-              </p>
-              <div className="flex flex-wrap gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={onOpenSecretFolder}
-                  className="retro-btn-secondary px-3.5 py-2 text-xs"
-                >
-                  Open Secret folder
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('privacy')}
-                  className="retro-btn-secondary px-3.5 py-2 text-xs"
-                >
-                  Go to Privacy &amp; Information
-                </button>
+            <div className="space-y-5">
+              <div className="ios-card space-y-4 p-6">
+                <h2 className="font-display text-xl font-bold text-[#181715] dark:text-[#f0ece2]">
+                  Website security
+                </h2>
+                <p className="text-xs leading-6 text-[#575147] dark:text-[#a39d91]">
+                  Your name is locked against edits, and account details can only be updated inside Privacy &amp; Information. Built-in IT111 files are protected from deletion, and built-in IT112 activities are locked read-only so they cannot be deleted, renamed, or edited. Secret folder access requires your local password whenever a local account is configured.
+                </p>
+                <div className="flex flex-wrap gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={onOpenSecretFolder}
+                    className="retro-btn-secondary px-3.5 py-2 text-xs"
+                  >
+                    Open Secret folder
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectTab('privacy')}
+                    className="retro-btn-secondary px-3.5 py-2 text-xs"
+                  >
+                    Go to Privacy &amp; Information
+                  </button>
+                </div>
+              </div>
+
+              <div className="ios-card p-6">
+                <div className="flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-[#8f5b06] dark:text-[#eab347]" />
+                  <h3 className="font-display text-lg font-bold text-[#181715] dark:text-[#f0ece2]">
+                    About this website
+                  </h3>
+                </div>
+                <dl className="mt-4 space-y-2.5 text-xs">
+                  <div className="ios-line flex flex-wrap justify-between gap-2 border-b pb-2">
+                    <dt className="text-[#575147] dark:text-[#a39d91]">Platform</dt>
+                    <dd className="font-medium text-[#181715] dark:text-[#f0ece2]">
+                      Website (runs in your browser — no app install needed)
+                    </dd>
+                  </div>
+                  <div className="ios-line flex flex-wrap justify-between gap-2 border-b pb-2">
+                    <dt className="text-[#575147] dark:text-[#a39d91]">Version</dt>
+                    <dd className="font-mono font-medium text-[#181715] dark:text-[#f0ece2]">
+                      Studyspace {APP_VERSION_LABEL}
+                    </dd>
+                  </div>
+                  <div className="ios-line flex flex-wrap justify-between gap-2 border-b pb-2">
+                    <dt className="text-[#575147] dark:text-[#a39d91]">Website address</dt>
+                    <dd className="break-all font-mono font-medium text-[#181715] dark:text-[#f0ece2]">
+                      {typeof window !== 'undefined' ? window.location.origin : '—'}
+                    </dd>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <dt className="text-[#575147] dark:text-[#a39d91]">Storage</dt>
+                    <dd className="font-medium text-[#181715] dark:text-[#f0ece2]">
+                      {cloudUserEmail
+                        ? 'Browser storage + Google Cloud Sync'
+                        : 'Browser-local website storage'}
+                    </dd>
+                  </div>
+                </dl>
               </div>
             </div>
           )}
@@ -1007,7 +1113,7 @@ export function SettingsView({
                   Device &amp; Folder Import
                 </h2>
                 <p className="mt-1 text-xs leading-5 text-[#575147] dark:text-[#a39d91]">
-                  Save local device labels and import files directly from Android, Windows, or macOS.
+                  Save local device labels and import files directly into this website from Android, Windows, or macOS.
                 </p>
 
                 <div className="mt-4 grid gap-3 sm:grid-cols-2">

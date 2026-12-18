@@ -17,9 +17,17 @@ import { FileDropZone } from './FileDropZone';
 import { FileIconBadge } from './FileIconBadge';
 import { WebsitePortalGrid } from './WebsitePortalGrid';
 import { useLongPressList } from '../hooks/useLongPress';
-import { extractDroppedFiles, fmtSize, hasDraggedFiles, timeAgo } from '../utils/fileHelpers';
+import { isTextFileCandidate } from '../utils/codeAnalyzer';
+import {
+  extractDroppedFiles,
+  FILE_SORT_OPTIONS,
+  fmtSize,
+  hasDraggedFiles,
+  sortWorkspaceFiles,
+  timeAgo,
+} from '../utils/fileHelpers';
 import { isCombinedPortalFile } from '../utils/it111Portals';
-import type { CustomFolder, Subject, WorkspaceFile } from '../types/workspace';
+import type { CustomFolder, FileSortMode, Subject, WorkspaceFile } from '../types/workspace';
 
 interface FilesViewProps {
   files: WorkspaceFile[];
@@ -40,6 +48,7 @@ interface FilesViewProps {
   onShareFile: (id: number) => void;
   onPropertiesFile: (id: number) => void;
   onDeleteFile: (id: number) => void;
+  onConvertTextFile?: (id: number) => void;
   onFileMenu?: (id: number) => void;
   onFileQuickActions?: (id: number) => void;
   onStartSelectMode?: () => void;
@@ -67,6 +76,7 @@ export function FilesView({
   onShareFile,
   onPropertiesFile,
   onDeleteFile,
+  onConvertTextFile,
   onFileMenu,
   onFileQuickActions,
   onStartSelectMode,
@@ -75,6 +85,7 @@ export function FilesView({
   onToggleSelectFile,
 }: FilesViewProps) {
   const [hoveredFolder, setHoveredFolder] = useState<string | null>(null);
+  const [sortMode, setSortMode] = useState<FileSortMode>('locked-asc');
   const { pressingId, bind: bindLongPress } = useLongPressList<number>(
     selectionMode ? undefined : onFileQuickActions
   );
@@ -105,7 +116,10 @@ export function FilesView({
           .includes(q)
     );
     const portalItems = items.filter(isCombinedPortalFile);
-    const regularItems = items.filter((f) => !isCombinedPortalFile(f));
+    const regularItems = sortWorkspaceFiles(
+      items.filter((f) => !isCombinedPortalFile(f)),
+      sortMode
+    );
     const regularBytes = regularItems.reduce((sum, f) => sum + (Number(f.file_size) || 0), 0);
     const hasDeletableItems = items.some((f) => !f.isBuiltIn);
 
@@ -193,13 +207,29 @@ export function FilesView({
 
         {(regularItems.length > 0 || items.length === 0) && (
           <div className="ios-card overflow-hidden">
-            <div className="retro-chrome-bar">
+            <div className="retro-chrome-bar flex-wrap gap-2">
               <span className="font-mono text-xs font-semibold text-[#181715] dark:text-[#f0ece2]">
                 {portalItems.length > 0 ? 'Documents & Reports' : 'Name'}
               </span>
-              <span className="font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
-                {regularItems.length} {regularItems.length === 1 ? 'item' : 'items'} · {fmtSize(regularBytes)}
-              </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {regularItems.length > 1 && (
+                  <select
+                    aria-label="Sort files"
+                    value={sortMode}
+                    onChange={(e) => setSortMode(e.target.value as FileSortMode)}
+                    className="retro-input px-2 py-1 font-mono text-[11px] font-medium"
+                  >
+                    {FILE_SORT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <span className="font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+                  {regularItems.length} {regularItems.length === 1 ? 'item' : 'items'} · {fmtSize(regularBytes)}
+                </span>
+              </div>
             </div>
 
             {regularItems.length > 0 ? (
@@ -284,22 +314,34 @@ export function FilesView({
                             onClick={() => onOpenFile(f.id)}
                             className="retro-btn-primary px-2.5 py-1 text-xs"
                           >
-                            Open / Edit
+                            {f.isReadOnly ? 'View' : 'Open / Edit'}
                           </button>
+                          {onConvertTextFile && isTextFileCandidate(f) && (
+                            <button
+                              type="button"
+                              onClick={() => onConvertTextFile(f.id)}
+                              title="Analyze language and convert .txt to code"
+                              className="shrink-0 whitespace-nowrap rounded-md border border-[#8f5b06]/45 bg-[#f4e8ca]/60 px-2.5 py-1 text-xs font-semibold text-[#754904] transition hover:bg-[#efe0b8] dark:border-[#eab347]/45 dark:bg-[#272011] dark:text-[#f4c96b] dark:hover:bg-[#332a16]"
+                            >
+                              To code
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onMoveFile(f.id)}
                             className="shrink-0 whitespace-nowrap rounded-md border border-[#23201b]/30 px-2.5 py-1 text-xs font-medium text-[#2d2923] transition hover:border-[#8f5b06] hover:bg-[#ebe4d4] dark:border-[#353943] dark:text-[#d7d2c7] dark:hover:bg-[#252931]"
                           >
-                            Move
+                            {f.isBuiltIn ? 'Copy' : 'Move'}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onRenameFile(f.id)}
-                            className="shrink-0 whitespace-nowrap rounded-md border border-[#23201b]/30 px-2.5 py-1 text-xs font-medium text-[#2d2923] transition hover:border-[#8f5b06] hover:bg-[#ebe4d4] dark:border-[#353943] dark:text-[#d7d2c7] dark:hover:bg-[#252931]"
-                          >
-                            Rename
-                          </button>
+                          {!f.isReadOnly && (
+                            <button
+                              type="button"
+                              onClick={() => onRenameFile(f.id)}
+                              className="shrink-0 whitespace-nowrap rounded-md border border-[#23201b]/30 px-2.5 py-1 text-xs font-medium text-[#2d2923] transition hover:border-[#8f5b06] hover:bg-[#ebe4d4] dark:border-[#353943] dark:text-[#d7d2c7] dark:hover:bg-[#252931]"
+                            >
+                              Rename
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onShareFile(f.id)}
@@ -316,11 +358,15 @@ export function FilesView({
                           </button>
                           {f.isBuiltIn ? (
                             <span
-                              title="Locked file — cannot be deleted"
+                              title={
+                                f.isReadOnly
+                                  ? 'Locked built-in file — cannot be deleted, renamed, or edited'
+                                  : 'Locked file — cannot be deleted'
+                              }
                               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[#8f5b06]/30 bg-[#f4e8ca]/60 px-2.5 py-1 font-mono text-[11px] font-medium text-[#754904] dark:border-[#eab347]/30 dark:bg-[#272011] dark:text-[#f4c96b]"
                             >
                               <Lock className="h-3 w-3" />
-                              <span>Locked</span>
+                              <span>{f.isReadOnly ? 'Read-only' : 'Locked'}</span>
                             </span>
                           ) : (
                             <button
@@ -499,11 +545,16 @@ export function FilesView({
                         : (() => {
                             const pCount = items.filter(isCombinedPortalFile).length;
                             const dCount = items.filter((f) => f.file_type === 'pdf').length;
+                            const lockedCount = items.filter((f) => f.isBuiltIn).length;
                             if (pCount > 0 && pCount + dCount === items.length) {
-                              return `${pCount} website ${pCount === 1 ? 'portal' : 'portals'} · ${dCount} ${dCount === 1 ? 'PDF report' : 'PDF reports'}`;
+                              return `${pCount} website ${pCount === 1 ? 'portal' : 'portals'} · ${dCount} ${dCount === 1 ? 'PDF report' : 'PDF reports'}${lockedCount > 0 ? ` · ${lockedCount} locked` : ''}`;
+                            }
+                            const previewItems = sortWorkspaceFiles(items, 'locked-asc');
+                            if (lockedCount > 0) {
+                              return `${lockedCount} locked · ${previewItems.slice(0, 2).map((f) => f.file_name).join(' · ')}`;
                             }
                             return (
-                              items.slice(0, 3).map((f) => f.file_name).join(' · ') ||
+                              previewItems.slice(0, 3).map((f) => f.file_name).join(' · ') ||
                               'Folder is empty'
                             );
                           })()}

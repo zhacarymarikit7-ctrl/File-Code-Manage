@@ -6,6 +6,7 @@ import {
 } from './storage';
 import { ensureCoreSubjects } from './it111Portals';
 import { fileType, languageFor } from './fileHelpers';
+import { isValidSeasonalTheme } from './seasonalThemes';
 import type {
   ActivityEntry,
   CustomFolder,
@@ -46,29 +47,97 @@ function cleanString(value: unknown, fallback: string, maxLen: number): string {
   return value.replace(/\u0000/g, '').slice(0, maxLen);
 }
 
+function hasUnsafePathChars(value: string): boolean {
+  return value.includes('..') || value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value);
+}
+
+function isSameOriginAssetHttpUrl(value: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const parsed = new URL(value);
+    if (parsed.origin !== window.location.origin) return false;
+    if (hasUnsafePathChars(parsed.pathname)) return false;
+    return parsed.pathname.includes('/assets/') || parsed.pathname.includes('/src/assets/');
+  } catch {
+    return false;
+  }
+}
+
 export function isSafeAssetUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
-  if (!trimmed.startsWith('/assets/') || trimmed.startsWith('//')) return false;
-  if (trimmed.includes('..') || trimmed.includes('\\') || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+  if (!trimmed || trimmed.length > 1024 || trimmed.startsWith('//') || hasUnsafePathChars(trimmed)) {
     return false;
   }
-  return trimmed.length <= 512;
+  if (
+    trimmed.startsWith('/assets/') ||
+    trimmed.startsWith('./assets/') ||
+    trimmed.startsWith('assets/') ||
+    trimmed.startsWith('/src/assets/') ||
+    trimmed.startsWith('./src/assets/')
+  ) {
+    return true;
+  }
+  return isSameOriginAssetHttpUrl(trimmed);
 }
 
 export function isSafePdfUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
+  if (!trimmed) return false;
   if (SAFE_PDF_DATA_URL_RE.test(trimmed)) return true;
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
-    return (
-      !trimmed.includes('..') &&
-      !trimmed.includes('\\') &&
-      !/[\u0000-\u001f\u007f]/.test(trimmed) &&
-      trimmed.length <= 512
-    );
+  if (trimmed.length > 1024 || trimmed.startsWith('//') || hasUnsafePathChars(trimmed)) {
+    return false;
+  }
+  if (trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('assets/')) {
+    return true;
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const parsed = new URL(trimmed);
+      return (
+        (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+        parsed.origin === window.location.origin &&
+        !hasUnsafePathChars(parsed.pathname)
+      );
+    } catch {
+      return false;
+    }
   }
   return false;
+}
+
+export function resolveAssetUrl(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (SAFE_PDF_DATA_URL_RE.test(trimmed)) return trimmed;
+  if (!isSafePdfUrl(trimmed) && !isSafeAssetUrl(trimmed)) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/src/')) return trimmed;
+  const relative = trimmed.replace(/^(?:\.\/|\/)+/, '');
+  if (typeof document !== 'undefined' && document.baseURI) {
+    try {
+      return new URL(relative, document.baseURI).href;
+    } catch {
+      // Fall back to BASE_URL resolution below.
+    }
+  }
+  const base = import.meta.env.BASE_URL || '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  return `${normalizedBase}${relative}`;
+}
+
+export function resolveApiUrl(endpoint: string): string {
+  const clean = endpoint.replace(/^\/+/, '');
+  if (typeof document !== 'undefined' && document.baseURI) {
+    try {
+      return new URL(clean, document.baseURI).href;
+    } catch {
+      // Fall back to root-relative path.
+    }
+  }
+  return `/${clean}`;
 }
 
 export function isSafeAvatarUrl(value: unknown): value is string {
@@ -97,7 +166,7 @@ export function repairCorruptedLocalStorage(): number {
     'campus_devices',
     'campus_folders',
   ];
-  const stringKeys = ['campus_theme', 'campus_background'];
+  const stringKeys = ['campus_theme', 'campus_seasonal_theme', 'campus_background'];
 
   const inspectKey = (key: string, validator: (parsed: unknown) => boolean) => {
     try {
@@ -344,6 +413,7 @@ function sanitizeFiles(
     if (typeof item.created_at === 'string') record.created_at = item.created_at.slice(0, 64);
     if (typeof item.updated_at === 'string') record.updated_at = item.updated_at.slice(0, 64);
     if (typeof item.isBuiltIn === 'boolean') record.isBuiltIn = item.isBuiltIn;
+    if (typeof item.isReadOnly === 'boolean') record.isReadOnly = item.isReadOnly;
     if (item.assetUrl !== undefined && item.assetUrl !== '') {
       if (isSafeAssetUrl(item.assetUrl)) {
         record.assetUrl = item.assetUrl.trim();
@@ -500,6 +570,11 @@ export function sanitizeWorkspaceData(raw: unknown): {
     repaired = true;
   }
 
+  const seasonalTheme = isValidSeasonalTheme(raw.seasonalTheme) ? raw.seasonalTheme : 'classic';
+  if (raw.seasonalTheme !== undefined && seasonalTheme !== raw.seasonalTheme) {
+    repaired = true;
+  }
+
   const background: '' | 'Subtle Dot Matrix' =
     raw.background === 'Subtle Dot Matrix' ? 'Subtle Dot Matrix' : '';
   if (raw.background !== undefined && raw.background !== '' && raw.background !== 'Subtle Dot Matrix') {
@@ -523,6 +598,7 @@ export function sanitizeWorkspaceData(raw: unknown): {
       activity: activityRes.activity,
       devices: devicesRes.devices,
       theme,
+      seasonalTheme,
       background,
       fontSize,
     },

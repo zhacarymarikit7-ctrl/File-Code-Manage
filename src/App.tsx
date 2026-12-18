@@ -49,11 +49,12 @@ import {
   fileType,
   fmtSize,
   hasDraggedFiles,
+  isCodeStudioFile,
   isDroppedLink,
-  isEditableTextFile,
   languageFor,
   MAX_WORKSPACE_BYTES,
   readUploadContent,
+  sanitizeFileNameInput,
 } from './utils/fileHelpers';
 import { isHtmlWebFile } from './utils/it111Portals';
 import {
@@ -69,9 +70,19 @@ import {
   REMOVABLE_BUILT_IN_IDS,
   writeWorkspaceToDb,
 } from './utils/storage';
+import { APP_VERSION_LABEL } from './utils/appVersion';
+import {
+  analyzeTextAsCode,
+  buildConvertedFileName,
+  getLanguageSpec,
+  isHtmlPreviewFile,
+  isServerRunnableLanguage,
+} from './utils/codeAnalyzer';
+import { getSeasonLabel, getThemeColorHex, resolveSeasonalTheme } from './utils/seasonalThemes';
 import {
   isSafePdfUrl,
   repairCorruptedLocalStorage,
+  resolveApiUrl,
   sanitizeWorkspaceData,
 } from './utils/workspaceRecovery';
 import type {
@@ -79,6 +90,7 @@ import type {
   CustomFolder,
   DeviceConnection,
   ModalState,
+  SeasonalThemeId,
   Section,
   SettingsTab,
   Subject,
@@ -91,6 +103,11 @@ export default function App() {
   const [workspace, setWorkspace] = useState<WorkspaceData>(DEFAULT_WORKSPACE);
   const [section, setSection] = useState<Section>('Dashboard');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('account');
+  const [convertStdinHint, setConvertStdinHint] = useState<{
+    fileId: number;
+    stdin: string;
+    seq: number;
+  } | null>(null);
   const [openFolder, setOpenFolder] = useState<string | null>(null);
   const [openSubject, setOpenSubject] = useState<string | null>(null);
   const [activeFileId, setActiveFileId] = useState<number | null>(1);
@@ -274,7 +291,7 @@ export default function App() {
     [persistWorkspace]
   );
 
-  const { wsConnected, onlineCount, publishActivity } = useWorkspaceSocket({
+  const { wsConnected, wsUnavailable, onlineCount, publishActivity } = useWorkspaceSocket({
     userName: displayUserName,
     section,
     onRemoteActivity: handleRemoteActivity,
@@ -298,16 +315,9 @@ export default function App() {
         const { data: merged, repaired } = sanitizeWorkspaceData(candidate);
         setWorkspace(merged);
         setDbReady(true);
-        if (merged.files.length > 0) {
-          const firstEditable = merged.files.find((f) => isEditableTextFile(f));
-          if (firstEditable) {
-            setActiveFileId(firstEditable.id);
-            setEditorText(firstEditable.content || '');
-          } else {
-            setActiveFileId(null);
-            setEditorText('');
-          }
-        }
+        const firstCode = merged.files.find((f) => isCodeStudioFile(f));
+        setActiveFileId(firstCode?.id ?? null);
+        setEditorText(firstCode?.content || '');
         if (!stored || repaired || repairedLocalKeys > 0) {
           await writeWorkspaceToDb(db, merged);
           persistToLocalStorage(merged);
@@ -317,6 +327,9 @@ export default function App() {
         setDbError(err instanceof Error ? err.message : 'Local database is unavailable');
         const { data: fallbackWorkspace } = sanitizeWorkspaceData(legacy);
         setWorkspace(fallbackWorkspace);
+        const firstCode = fallbackWorkspace.files.find((f) => isCodeStudioFile(f));
+        setActiveFileId(firstCode?.id ?? null);
+        setEditorText(firstCode?.content || '');
       }
 
       try {
@@ -335,8 +348,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const resolvedSeason = resolveSeasonalTheme(workspace.seasonalTheme);
     document.documentElement.classList.toggle('dark', workspace.theme === 'dark');
-  }, [workspace.theme]);
+    document.documentElement.dataset.season = resolvedSeason;
+    const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.content = getThemeColorHex(resolvedSeason, workspace.theme);
+    }
+  }, [workspace.theme, workspace.seasonalTheme]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -362,6 +381,7 @@ export default function App() {
           const { data: merged } = sanitizeWorkspaceData({
             ...prev,
             ...cloudData,
+            seasonalTheme: prev.seasonalTheme,
             deletedBuiltInIds: deletedIds,
             user: { ...prev.user, ...(cloudData.user || {}) },
             files: cloudData.files ?? prev.files,
@@ -396,6 +416,9 @@ export default function App() {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       if (msg.includes('popup-closed-by-user')) {
         return 'Google sign-in popup was closed before finishing.';
+      }
+      if (msg.includes('unauthorized-domain')) {
+        return 'This domain is not authorized for Google Sign-In yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.';
       }
       return msg;
     } finally {
@@ -434,7 +457,7 @@ export default function App() {
 
       const imported: WorkspaceFile[] = [];
       const failed: string[] = [];
-      let runningBytes = workspace.files.reduce(
+      let runningBytes = workspaceRef.current.files.reduce(
         (sum, f) => sum + (Number(f.file_size) || 0),
         0
       );
@@ -503,7 +526,7 @@ export default function App() {
         details: `Added ${imported.length} ${imported.length === 1 ? 'file' : 'files'} to ${targetDestination}`,
       });
 
-      const isSubject = workspace.subjects.some(
+      const isSubject = workspaceRef.current.subjects.some(
         (s) => s.subject_name === targetDestination
       );
       if (isSubject) {
@@ -516,13 +539,21 @@ export default function App() {
         setOpenSubject(null);
       }
 
+      let txtHint = '';
+      if (imported.length === 1 && /\.txt$/i.test(imported[0].file_name)) {
+        const detected = analyzeTextAsCode(imported[0].content || '', imported[0].file_name);
+        if (detected.isCode) {
+          txtHint = ` · Looks like ${detected.label} — click “To code” to convert & run`;
+        }
+      }
+
       showToast(
         `${imported.length} ${imported.length === 1 ? 'file' : 'files'} saved in “${targetDestination}”${
           failed.length ? ` · ${failed.length} skipped` : ''
-        }`
+        }${txtHint}`
       );
     },
-    [openFolder, openSubject, publishActivity, section, showToast, updateWorkspace, workspace.files, workspace.subjects]
+    [openFolder, openSubject, publishActivity, section, showToast, updateWorkspace]
   );
 
   // Global window drag-and-drop safety + fallback drop handler
@@ -653,8 +684,12 @@ export default function App() {
   };
 
   const handleOpenInCodeStudio = (id: number) => {
-    const f = workspace.files.find((x) => x.id === id);
+    const f = workspaceRef.current.files.find((x) => x.id === id);
     if (!f) return;
+    if (!isCodeStudioFile(f)) {
+      handleOpenFile(id);
+      return;
+    }
     if (f.subject === 'Secret folder' && Date.now() > secretUnlockedUntilRef.current) {
       requestSensitiveAction('open a file in the Secret folder', () => {
         secretUnlockedUntilRef.current = Date.now() + 60000;
@@ -663,13 +698,14 @@ export default function App() {
       return;
     }
     setModal(null);
+    if (f.id !== activeFileId) setRunOutput('');
     setActiveFileId(f.id);
     setEditorText(f.content || '');
     setSection('Code Studio');
   };
 
   const handleOpenFile = (id: number) => {
-    const f = workspace.files.find((x) => x.id === id);
+    const f = workspaceRef.current.files.find((x) => x.id === id);
     if (!f) return;
     if (f.subject === 'Secret folder' && Date.now() > secretUnlockedUntilRef.current) {
       requestSensitiveAction('open a file in the Secret folder', () => {
@@ -682,6 +718,7 @@ export default function App() {
     if (isHtmlWebFile(f)) {
       setModal({ type: 'web-studio', id: f.id });
     } else if (f.file_type === 'code' || f.file_type === 'web') {
+      if (f.id !== activeFileId) setRunOutput('');
       setActiveFileId(f.id);
       setEditorText(f.content || '');
       setSection('Code Studio');
@@ -802,7 +839,7 @@ export default function App() {
       message: 'Files inside this folder will be kept and moved to Personal workspace.',
       confirmLabel: 'Delete folder',
       onConfirm: () => {
-        const affectedFiles = workspace.files.filter((f) => f.subject === target.name);
+        const affectedFiles = workspaceRef.current.files.filter((f) => f.subject === target.name);
         const now = new Date().toISOString();
         updateWorkspace((prev) => ({
           ...prev,
@@ -840,26 +877,46 @@ export default function App() {
 
   const handleDownloadFolderZip = async (folderName: string) => {
     const runExport = async () => {
-      const items = workspace.files.filter(
+      const items = workspaceRef.current.files.filter(
         (f) => (f.subject || 'Personal workspace') === folderName
       );
       if (!items.length) {
         showToast(`"${folderName}" has no files to export`);
         return;
       }
-      const zip = new JSZip();
-      for (const f of items) {
-        const blob = await fetchFileBlob(f);
-        zip.file(f.file_name, blob);
+      try {
+        const zip = new JSZip();
+        const usedNames = new Set<string>();
+        for (const f of items) {
+          const blob = await fetchFileBlob(f);
+          const original = f.file_name || `file-${f.id}`;
+          let entryName = original;
+          let counter = 2;
+          while (usedNames.has(entryName.toLowerCase())) {
+            const dotIdx = original.lastIndexOf('.');
+            entryName =
+              dotIdx > 0
+                ? `${original.slice(0, dotIdx)} (${counter})${original.slice(dotIdx)}`
+                : `${original} (${counter})`;
+            counter += 1;
+          }
+          usedNames.add(entryName.toLowerCase());
+          zip.file(entryName, blob);
+        }
+        const archiveBlob = await zip.generateAsync({ type: 'blob' });
+        const safeName = folderName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+        const url = URL.createObjectURL(archiveBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${safeName || 'folder'}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`Downloaded ${items.length} ${items.length === 1 ? 'file' : 'files'} as ZIP`);
+      } catch {
+        showToast(`Could not export "${folderName}" as ZIP`);
       }
-      const archiveBlob = await zip.generateAsync({ type: 'blob' });
-      const safeName = folderName.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(archiveBlob);
-      a.download = `${safeName || 'folder'}.zip`;
-      a.click();
-      URL.revokeObjectURL(a.href);
-      showToast(`Downloaded ${items.length} ${items.length === 1 ? 'file' : 'files'} as ZIP`);
     };
 
     if (folderName === 'Secret folder' && Date.now() > secretUnlockedUntilRef.current) {
@@ -889,6 +946,7 @@ export default function App() {
           id: Date.now() + Math.floor(Math.random() * 1000),
           subject: destination,
           isBuiltIn: false,
+          isReadOnly: false,
           source_device: 'Workspace copy',
           created_at: now,
           updated_at: now,
@@ -1000,6 +1058,7 @@ export default function App() {
             id: nextId,
             subject: destination,
             isBuiltIn: false,
+            isReadOnly: false,
             source_device: 'Workspace copy',
             created_at: now,
             updated_at: now,
@@ -1089,14 +1148,27 @@ export default function App() {
     semester: string,
     instructor: string
   ) => {
-    if (!code.trim() || !name.trim()) {
+    const trimmedCode = code.trim();
+    const trimmedName = name.trim();
+    if (!trimmedCode || !trimmedName) {
       showToast('Enter both a subject code and name');
+      return;
+    }
+    const existingNames = [
+      'Personal workspace',
+      'Done projects',
+      'Secret folder',
+      ...workspaceRef.current.subjects.map((s) => s.subject_name),
+      ...workspaceRef.current.folders.map((f) => f.name),
+    ];
+    if (existingNames.some((n) => n.toLowerCase() === trimmedName.toLowerCase())) {
+      showToast('A subject or folder with that name already exists');
       return;
     }
     const nextSubject: Subject = {
       id: Date.now(),
-      subject_code: code.trim(),
-      subject_name: name.trim(),
+      subject_code: trimmedCode,
+      subject_name: trimmedName,
       semester: semester.trim(),
       instructor: instructor.trim(),
     };
@@ -1112,9 +1184,9 @@ export default function App() {
   };
 
   const handleCreateFile = (rawName: string, kind: string, destination: string) => {
-    let name = rawName.trim();
-    if (!name) {
-      showToast('Enter a file name');
+    let name = sanitizeFileNameInput(rawName);
+    if (!name || name.includes('..') || name.startsWith('.') || name.endsWith('.')) {
+      showToast('Enter a valid file name');
       return;
     }
     const extMap: Record<string, string> = {
@@ -1149,8 +1221,16 @@ export default function App() {
     const content =
       ext === 'html'
         ? '<!doctype html>\n<html>\n<head><title>New page</title></head>\n<body>\n  <h1>Hello, world.</h1>\n</body>\n</html>'
-        : isDoc
+        : isDoc || ext === 'txt' || ext === 'md'
         ? ''
+        : ext === 'py' || ext === 'sh'
+        ? '# Start writing here\n'
+        : ext === 'sql'
+        ? '-- Write SQL queries here\n'
+        : ext === 'json'
+        ? '{\n  \n}\n'
+        : ext === 'css'
+        ? '/* Stylesheet */\n'
         : '// Start writing here\n';
 
     const now = new Date().toISOString();
@@ -1189,6 +1269,7 @@ export default function App() {
       details: `Saved in ${record.subject}`,
     });
 
+    setRunOutput('');
     setActiveFileId(record.id);
     setEditorText(record.content);
     setOpenFolder(record.subject);
@@ -1215,6 +1296,10 @@ export default function App() {
     const currentFiles = workspaceRef.current.files;
     const f = currentFiles.find((x) => x.id === id);
     if (!f) return;
+    if (f.isReadOnly) {
+      showToast(`"${f.file_name}" is a locked built-in file and cannot be changed or updated.`);
+      return;
+    }
     const contentBytes = new Blob([nextContent]).size;
     const nextSize =
       f.assetUrl && !nextContent.startsWith('data:') ? f.file_size || contentBytes : contentBytes;
@@ -1259,8 +1344,13 @@ export default function App() {
     const currentFiles = workspaceRef.current.files;
     const f =
       currentFiles.find((x) => x.id === activeFileId) ||
-      currentFiles.find((x) => isEditableTextFile(x));
+      currentFiles.find((x) => isCodeStudioFile(x));
     if (!f) return;
+    if (f.isReadOnly) {
+      setEditorText(f.content || '');
+      showToast(`"${f.file_name}" is a locked built-in file and cannot be changed or updated.`);
+      return;
+    }
     if (f.id !== activeFileId) {
       setActiveFileId(f.id);
     }
@@ -1271,6 +1361,13 @@ export default function App() {
     const latest = workspaceRef.current;
     const f = latest.files.find((x) => x.id === id);
     if (!f) return;
+    if (f.isReadOnly) {
+      if (modal?.type === 'menu') {
+        setModal(null);
+      }
+      showToast(`"${f.file_name}" is a locked built-in file and cannot be changed or updated.`);
+      return;
+    }
     if (id === activeFileId) {
       handleSaveEditor();
       return;
@@ -1286,12 +1383,25 @@ export default function App() {
   };
 
   const handleRenameFile = (id: number, rawName: string) => {
-    const name = rawName.trim();
-    if (!name || !name.includes('.')) {
-      showToast('Enter a file name with its extension');
+    const target = workspaceRef.current.files.find((x) => x.id === id);
+    if (target?.isReadOnly) {
+      setModal(null);
+      showToast(`"${target.file_name}" is a locked built-in file and cannot be renamed or changed.`);
       return;
     }
-    const target = workspace.files.find((x) => x.id === id);
+    const name = sanitizeFileNameInput(rawName);
+    const dotIdx = name.lastIndexOf('.');
+    if (
+      !name ||
+      name.includes('..') ||
+      name.startsWith('.') ||
+      name.endsWith('.') ||
+      dotIdx <= 0 ||
+      dotIdx >= name.length - 1
+    ) {
+      showToast('Enter a valid file name with its extension');
+      return;
+    }
     const now = new Date().toISOString();
     const nextLang = languageFor(name);
     const nextType = fileType(name);
@@ -1371,9 +1481,10 @@ export default function App() {
           details: 'Removed from workspace',
         });
         if (activeFileId === id) {
-          const nextEditable = remaining.find((x) => isEditableTextFile(x));
-          setActiveFileId(nextEditable?.id ?? null);
-          setEditorText(nextEditable?.content || '');
+          const nextCode = remaining.find((x) => isCodeStudioFile(x));
+          setActiveFileId(nextCode?.id ?? null);
+          setEditorText(nextCode?.content || '');
+          setRunOutput('');
         }
         setSelectedFileIds((prev) => prev.filter((x) => x !== id));
         setModal(null);
@@ -1468,9 +1579,10 @@ export default function App() {
         });
 
         if (activeFileId !== null && deletableIds.has(activeFileId)) {
-          const nextEditable = remaining.find((x) => isEditableTextFile(x));
-          setActiveFileId(nextEditable?.id ?? null);
-          setEditorText(nextEditable?.content || '');
+          const nextCode = remaining.find((x) => isCodeStudioFile(x));
+          setActiveFileId(nextCode?.id ?? null);
+          setEditorText(nextCode?.content || '');
+          setRunOutput('');
         }
         clearSelection();
         setModal(null);
@@ -1479,12 +1591,17 @@ export default function App() {
     });
   };
 
-  const handleDownloadFile = (id: number) => {
+  const handleDownloadFile = (id: number, contentOverride?: string) => {
     const f = workspaceRef.current.files.find((x) => x.id === id);
     if (!f) return;
     requestSensitiveAction('download a workspace file', async () => {
       try {
-        const blob = await fetchFileBlob(f);
+        const latest = workspaceRef.current.files.find((x) => x.id === id) || f;
+        const targetFile =
+          contentOverride !== undefined && !latest.isReadOnly
+            ? { ...latest, content: contentOverride }
+            : latest;
+        const blob = await fetchFileBlob(targetFile);
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -1581,7 +1698,7 @@ export default function App() {
   };
 
   const handleCopyFileDetails = async (id: number) => {
-    const f = workspace.files.find((x) => x.id === id);
+    const f = workspaceRef.current.files.find((x) => x.id === id);
     if (!f) return;
     const text = `File: ${f.file_name}\nType: ${f.file_type.toUpperCase()}\nSize: ${fmtSize(
       f.file_size || 0
@@ -1594,39 +1711,100 @@ export default function App() {
     }
   };
 
-  const handleRunCode = async (options?: { stdin?: string }) => {
+  const handleRunCode = async (options?: {
+    stdin?: string;
+    languageOverride?: string;
+    codeOverride?: string;
+    fileIdOverride?: number;
+    fileOverride?: WorkspaceFile;
+  }) => {
+    const currentFiles = workspaceRef.current.files;
+    const lookupId = options?.fileIdOverride ?? activeFileId;
     const activeFile =
-      workspace.files.find((x) => x.id === activeFileId) ||
-      workspace.files.find((x) => x.file_type === 'code' || x.file_type === 'web') ||
+      options?.fileOverride ||
+      currentFiles.find((x) => x.id === lookupId) ||
+      currentFiles.find((x) => isCodeStudioFile(x)) ||
       null;
     if (!activeFile) return;
 
-    if (activeFile.language === 'html' || activeFile.file_type === 'web') {
-      updateWorkspace((prev) => ({
-        ...prev,
-        files: prev.files.map((item) =>
-          item.id === activeFile.id ? { ...item, content: editorText } : item
-        ),
-      }));
+    const sourceCode =
+      options?.codeOverride !== undefined
+        ? options.codeOverride
+        : activeFile.isReadOnly || activeFile.id !== activeFileId
+        ? activeFile.content || ''
+        : editorText;
+
+    let effectiveLang = (options?.languageOverride || activeFile.language || 'plaintext').toLowerCase();
+    let detectionNotice = '';
+    if (effectiveLang === 'plaintext') {
+      const detected = analyzeTextAsCode(sourceCode, activeFile.file_name);
+      if (detected.isCode || detected.language === 'markdown') {
+        effectiveLang = detected.language;
+        detectionNotice = `[Detected ${detected.label} from ${activeFile.file_name} — convert to .${detected.extension} to save as a code file]\n`;
+      } else {
+        const msg =
+          'No executable code was detected in this .txt file. Use "Analyze / Convert…" to pick a language if you want to convert it.';
+        setRunOutput(msg);
+        return { output: msg };
+      }
+    }
+
+    if (isHtmlPreviewFile({ file_name: activeFile.file_name, language: effectiveLang })) {
+      if (!activeFile.isReadOnly && options?.codeOverride === undefined) {
+        updateWorkspace((prev) => ({
+          ...prev,
+          files: prev.files.map((item) =>
+            item.id === activeFile.id ? { ...item, content: sourceCode } : item
+          ),
+        }));
+      }
       setRunOutput('HTML preview updated');
       showToast('HTML preview updated in Output');
       return { output: 'HTML preview updated' };
     }
 
+    if (effectiveLang === 'json') {
+      try {
+        const parsed = JSON.parse(sourceCode);
+        const pretty = `${detectionNotice}[Valid JSON]\n${JSON.stringify(parsed, null, 2)}`;
+        setRunOutput(pretty);
+        return { output: pretty };
+      } catch (err) {
+        const msg = `${detectionNotice}JSON syntax error: ${
+          err instanceof Error ? err.message : 'Invalid JSON'
+        }`;
+        setRunOutput(msg);
+        return { output: msg };
+      }
+    }
+
+    if (effectiveLang === 'markdown') {
+      const msg = `${detectionNotice}Markdown preview ready.`;
+      setRunOutput(msg);
+      return { output: msg };
+    }
+
     const stdin = options?.stdin || '';
 
-    if (['c', 'cpp', 'python', 'typescript', 'sql', 'shell'].includes(activeFile.language)) {
-      setRunOutput(`Running ${activeFile.language.toUpperCase()}…`);
+    if (isServerRunnableLanguage(effectiveLang)) {
+      setRunOutput(`Running ${getLanguageSpec(effectiveLang).label}…`);
       try {
-        const resp = await fetch('/api/compile-run', {
+        const resp = await fetch(resolveApiUrl('api/compile-run'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            language: activeFile.language,
-            code: editorText,
+            language: effectiveLang,
+            code: sourceCode,
             stdin,
           }),
         });
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('application/json')) {
+          const staticMsg =
+            `${detectionNotice}Server compiler is unavailable on static hosting. HTML, JavaScript, and JSON still run directly in your browser.`;
+          setRunOutput(staticMsg);
+          return { output: staticMsg, compilerOutput: staticMsg };
+        }
         const data = (await resp.json()) as {
           compiled?: boolean;
           compiler?: string;
@@ -1640,13 +1818,13 @@ export default function App() {
         };
 
         if (!resp.ok || data.error) {
-          const msg = data.error || 'Compiler request failed.';
+          const msg = `${detectionNotice}${data.error || 'Compiler request failed.'}`;
           setRunOutput(msg);
           return { output: msg, compilerOutput: msg };
         }
 
         if (!data.compiled) {
-          const errOut = `[${data.compiler} compilation failed · exit ${data.exitCode}]\n${data.compilerOutput || ''}`;
+          const errOut = `${detectionNotice}[${data.compiler} compilation failed · exit ${data.exitCode}]\n${data.compilerOutput || ''}`;
           setRunOutput(errOut);
           return {
             output: errOut,
@@ -1655,6 +1833,7 @@ export default function App() {
         }
 
         const parts = [
+          detectionNotice ? detectionNotice.trimEnd() : '',
           data.compilerOutput ? `[Compiler warnings]\n${data.compilerOutput}` : '',
           data.stdout || '',
           data.stderr ? `[stderr]\n${data.stderr}` : '',
@@ -1668,24 +1847,27 @@ export default function App() {
         };
       } catch {
         const offlineMsg =
-          'Offline or compiler server unreachable. Server compilation (C, C++, Python, TypeScript, SQL, Bash) requires an active connection; HTML and JavaScript still run offline in your browser.';
+          `${detectionNotice}Offline or compiler server unreachable. Server compilation (C, C++, Python, TypeScript, SQL, Bash) requires an active connection; HTML, JavaScript, and JSON still run offline in your browser.`;
         setRunOutput(offlineMsg);
         return { output: offlineMsg, compilerOutput: offlineMsg };
       }
     }
 
-    if (activeFile.language !== 'javascript') {
-      const msg =
-        'This language can be edited and saved here. Built-in execution supports C, C++, Python, TypeScript, SQL, Shell/Bash, JavaScript, and HTML.';
+    if (effectiveLang !== 'javascript') {
+      const spec = getLanguageSpec(effectiveLang);
+      const msg = `${detectionNotice}${spec.label}: ${spec.runtimeLabel}. Built-in execution supports C, C++, Python, TypeScript, JavaScript, SQL, Bash, JSON, and HTML.`;
       setRunOutput(msg);
       return { output: msg };
     }
 
     setRunOutput('Running…');
     return await new Promise<{ output: string }>((resolve) => {
-      const workerCode = `self.console={log:(...a)=>postMessage(a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' ')),error:(...a)=>postMessage('Error: '+a.join(' ')),warn:(...a)=>postMessage(a.join(' '))};try{(new Function(${JSON.stringify(
-        editorText
-      )}))()}catch(e){postMessage('Error: '+e.message)}close()`;
+      const doneToken = `__DONE_${Math.random().toString(36).slice(2)}_${Date.now()}__`;
+      const workerCode = `const __fmt=(x)=>{if(x===undefined)return'undefined';if(x===null)return'null';if(typeof x==='string')return x;if(typeof x==='bigint')return x.toString()+'n';if(typeof x==='symbol'||typeof x==='function')return x.toString();try{const s=JSON.stringify(x);return s===undefined?String(x):s;}catch{return String(x);}};self.console={log:(...a)=>postMessage(a.map(__fmt).join(' ')),error:(...a)=>postMessage('Error: '+a.map(__fmt).join(' ')),warn:(...a)=>postMessage(a.map(__fmt).join(' '))};try{(new Function(${JSON.stringify(
+        sourceCode
+      )}))()}catch(e){postMessage('Error: '+(e&&e.message?e.message:String(e)))}postMessage(${JSON.stringify(
+        doneToken
+      )});close();`;
       const blobUrl = URL.createObjectURL(
         new Blob([workerCode], { type: 'text/javascript' })
       );
@@ -1695,18 +1877,24 @@ export default function App() {
       let truncated = false;
       let finished = false;
       let timerId = 0;
-      const finish = () => {
+      const finish = (completed: boolean) => {
         if (finished) return;
         finished = true;
         window.clearTimeout(timerId);
         worker.terminate();
         URL.revokeObjectURL(blobUrl);
         if (truncated) lines.push('… Output truncated.');
-        const outText = lines.join('\n') || 'Program finished with no console output.';
+        if (!completed) lines.push('Execution timed out (2000 ms limit).');
+        const body = lines.join('\n') || 'Program finished with no console output.';
+        const outText = detectionNotice ? `${detectionNotice}${body}` : body;
         setRunOutput(outText);
         resolve({ output: outText });
       };
       worker.onmessage = (e) => {
+        if (e.data === doneToken) {
+          finish(true);
+          return;
+        }
         if (lines.length >= 500 || totalChars >= 65_536) {
           truncated = true;
           return;
@@ -1717,16 +1905,210 @@ export default function App() {
       };
       worker.onerror = (e) => {
         lines.push(e.message || 'Runtime error');
-        finish();
+        finish(true);
       };
-      timerId = window.setTimeout(finish, 1200);
+      timerId = window.setTimeout(() => finish(false), 2000);
     });
   };
 
-  const handleSaveToFolder = async () => {
-    const f = workspace.files.find((x) => x.id === activeFileId);
+  const handleConvertTextFile = (
+    id: number,
+    options: {
+      targetLanguage: string;
+      targetName: string;
+      createCopy: boolean;
+      runAfter: boolean;
+      stdin?: string;
+    }
+  ) => {
+    const currentFiles = workspaceRef.current.files;
+    const f = currentFiles.find((x) => x.id === id);
     if (!f) return;
-    handleSaveEditor();
+
+    const targetLang = (options.targetLanguage || 'c').toLowerCase();
+    const spec = getLanguageSpec(targetLang);
+    const sanitizedTarget = sanitizeFileNameInput(options.targetName || '');
+    let finalName = sanitizedTarget || buildConvertedFileName(f.file_name, targetLang);
+    if (finalName.includes('..') || finalName.startsWith('.') || finalName.endsWith('.')) {
+      showToast('Enter a valid file name');
+      return;
+    }
+    if (!finalName.includes('.')) {
+      finalName = `${finalName}.${spec.extension}`;
+    }
+    const mustCopy = Boolean(f.isReadOnly || options.createCopy);
+    const nextType = fileType(finalName);
+    const sourceContent = f.content || '';
+    const nextSize = new Blob([sourceContent]).size;
+    const now = new Date().toISOString();
+
+    if (mustCopy) {
+      const currentUsed = currentFiles.reduce((sum, item) => sum + (Number(item.file_size) || 0), 0);
+      if (currentUsed + nextSize > MAX_WORKSPACE_BYTES) {
+        showToast('Conversion rejected: 100 MB workspace limit exceeded');
+        return;
+      }
+      const existingNames = new Set(
+        currentFiles
+          .filter((item) => (item.subject || 'Personal workspace') === (f.subject || 'Personal workspace'))
+          .map((item) => item.file_name.toLowerCase())
+      );
+      if (existingNames.has(finalName.toLowerCase())) {
+        const dot = finalName.lastIndexOf('.');
+        const stem = dot > 0 ? finalName.slice(0, dot) : finalName;
+        const ext = dot > 0 ? finalName.slice(dot) : '';
+        let suffix = 1;
+        while (existingNames.has(`${stem}_copy${suffix === 1 ? '' : suffix}${ext}`.toLowerCase())) {
+          suffix += 1;
+        }
+        finalName = `${stem}_copy${suffix === 1 ? '' : suffix}${ext}`;
+      }
+    }
+
+    let resultFile: WorkspaceFile;
+    if (mustCopy) {
+      let nextId = Date.now() + Math.floor(Math.random() * 1000);
+      const idSet = new Set(currentFiles.map((item) => item.id));
+      while (idSet.has(nextId)) nextId += 1;
+      resultFile = {
+        ...f,
+        id: nextId,
+        file_name: finalName,
+        file_type: nextType,
+        language: targetLang,
+        mime_type: spec.mimeType,
+        file_size: nextSize,
+        source_device: `Converted from ${f.file_name}`,
+        isBuiltIn: false,
+        isReadOnly: false,
+        created_at: now,
+        updated_at: now,
+      };
+      updateWorkspace((prev) => ({
+        ...prev,
+        files: [resultFile, ...prev.files],
+        activity: [
+          {
+            action_type: 'created',
+            file_name: finalName,
+            details: `Converted from ${f.file_name} (${spec.label})`,
+            timestamp: now,
+          },
+          ...prev.activity,
+        ].slice(0, 30),
+      }));
+    } else {
+      resultFile = {
+        ...f,
+        file_name: finalName,
+        file_type: nextType,
+        language: targetLang,
+        mime_type: spec.mimeType,
+        file_size: nextSize,
+        updated_at: now,
+      };
+      updateWorkspace((prev) => ({
+        ...prev,
+        files: prev.files.map((item) => (item.id === f.id ? resultFile : item)),
+        activity: [
+          {
+            action_type: 'edited',
+            file_name: finalName,
+            details: `Converted from ${f.file_name} to ${spec.label}`,
+            timestamp: now,
+          },
+          ...prev.activity,
+        ].slice(0, 30),
+      }));
+    }
+
+    if (cloudUserRef.current) {
+      void syncFileToCloud(cloudUserRef.current.uid, resultFile).catch(() => undefined);
+    }
+
+    setModal(null);
+    setActiveFileId(resultFile.id);
+    setEditorText(sourceContent);
+    setSection('Code Studio');
+    if (options.stdin !== undefined) {
+      setConvertStdinHint({ fileId: resultFile.id, stdin: options.stdin, seq: Date.now() });
+    }
+    showToast(
+      mustCopy
+        ? `Saved editable ${spec.label} copy “${finalName}”`
+        : `Converted to ${spec.label} (${finalName})`
+    );
+    if (options.runAfter) {
+      void handleRunCode({
+        stdin: options.stdin || '',
+        fileIdOverride: resultFile.id,
+        fileOverride: resultFile,
+        languageOverride: targetLang,
+        codeOverride: sourceContent,
+      });
+    } else {
+      setRunOutput('');
+    }
+  };
+
+  const handleImportTxtAndConvert = async (picked: File) => {
+    try {
+      const text = await readUploadContent(picked);
+      const size = new Blob([text]).size;
+      const currentFiles = workspaceRef.current.files;
+      const currentUsed = currentFiles.reduce((sum, item) => sum + (Number(item.file_size) || 0), 0);
+      if (currentUsed + size > MAX_WORKSPACE_BYTES) {
+        showToast('Import rejected: 100 MB workspace limit exceeded');
+        return;
+      }
+      const now = new Date().toISOString();
+      let nextId = Date.now() + Math.floor(Math.random() * 1000);
+      const idSet = new Set(currentFiles.map((item) => item.id));
+      while (idSet.has(nextId)) nextId += 1;
+      const destination = openFolder || openSubject || 'Personal workspace';
+      const record: WorkspaceFile = {
+        id: nextId,
+        file_name: picked.name || 'imported.txt',
+        file_type: fileType(picked.name || 'imported.txt'),
+        language: languageFor(picked.name || 'imported.txt'),
+        subject: destination,
+        file_size: size,
+        mime_type: picked.type || 'text/plain',
+        source_device: 'Imported (.txt)',
+        content: text,
+        created_at: now,
+        updated_at: now,
+      };
+      updateWorkspace((prev) => ({
+        ...prev,
+        files: [record, ...prev.files],
+        activity: [
+          {
+            action_type: 'uploaded',
+            file_name: record.file_name,
+            details: `Imported for analysis in ${destination}`,
+            timestamp: now,
+          },
+          ...prev.activity,
+        ].slice(0, 30),
+      }));
+      if (cloudUserRef.current) {
+        void syncFileToCloud(cloudUserRef.current.uid, record).catch(() => undefined);
+      }
+      setActiveFileId(record.id);
+      setEditorText(text);
+      setModal({ type: 'convert-txt', id: record.id });
+    } catch {
+      showToast('Could not read the selected .txt file');
+    }
+  };
+
+  const handleSaveToFolder = async () => {
+    const f = workspaceRef.current.files.find((x) => x.id === activeFileId);
+    if (!f) return;
+    if (!f.isReadOnly) {
+      handleSaveEditor();
+    }
     const picker = (
       window as unknown as {
         showSaveFilePicker?: (opts: { suggestedName: string }) => Promise<{
@@ -1740,13 +2122,13 @@ export default function App() {
 
     if (!picker) {
       setModal(null);
-      handleDownloadFile(f.id);
+      handleDownloadFile(f.id, f.isReadOnly ? undefined : editorText);
       return;
     }
     try {
       const handle = await picker({ suggestedName: f.file_name });
       const writable = await handle.createWritable();
-      await writable.write(editorText);
+      await writable.write(f.isReadOnly ? f.content || '' : editorText);
       await writable.close();
       setModal(null);
       showToast('Saved to selected location');
@@ -1759,22 +2141,26 @@ export default function App() {
 
   const handleExportData = () => {
     requestSensitiveAction('export workspace data', () => {
+      const current = workspaceRef.current;
       const data = JSON.stringify(
         {
-          profile: workspace.user,
-          subjects: workspace.subjects,
-          folders: workspace.folders,
-          files: workspace.files,
-          activity: workspace.activity,
+          profile: current.user,
+          subjects: current.subjects,
+          folders: current.folders,
+          files: current.files,
+          activity: current.activity,
         },
         null,
         2
       );
+      const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+      a.href = url;
       a.download = 'campus-workspace-export.json';
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(a.href);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast('Workspace export downloaded');
     });
   };
@@ -1801,15 +2187,34 @@ export default function App() {
       const incomingSubjectsRaw = Array.isArray(parsed.subjects) ? parsed.subjects : [];
       const incomingFoldersRaw = Array.isArray(parsed.folders) ? parsed.folders : [];
 
-      const existingIds = new Set(workspace.files.map((f) => f.id));
-      let nextBytes = usedBytes;
+      const currentWorkspace = workspaceRef.current;
+      const existingIds = new Set(currentWorkspace.files.map((f) => f.id));
+      const builtInIds = new Set(
+        currentWorkspace.files.filter((f) => f.isBuiltIn || f.isReadOnly).map((f) => f.id)
+      );
+      const builtInKeys = new Set(
+        currentWorkspace.files
+          .filter((f) => f.isBuiltIn || f.isReadOnly)
+          .map((f) => `${(f.subject || 'Personal workspace').toLowerCase()}::${f.file_name.toLowerCase()}`)
+      );
+      let nextBytes = currentWorkspace.files.reduce(
+        (sum, f) => sum + (Number(f.file_size) || 0),
+        0
+      );
       const restoredFiles: WorkspaceFile[] = [];
 
       for (const item of incomingFilesRaw) {
         if (!item || typeof item !== 'object') continue;
         const rec = item as Partial<WorkspaceFile>;
+        if (rec.isBuiltIn === true || rec.isReadOnly === true) continue;
+        if (typeof rec.id === 'number' && builtInIds.has(Math.floor(rec.id))) continue;
         const name = typeof rec.file_name === 'string' ? rec.file_name.trim().slice(0, 180) : '';
         if (!name) continue;
+        const subject =
+          typeof rec.subject === 'string' && rec.subject.trim()
+            ? rec.subject.trim().slice(0, 120)
+            : 'Personal workspace';
+        if (builtInKeys.has(`${subject.toLowerCase()}::${name.toLowerCase()}`)) continue;
         const inferredType = fileType(name);
         const content = typeof rec.content === 'string' ? rec.content : '';
         if (
@@ -1840,10 +2245,7 @@ export default function App() {
           file_name: name,
           file_type: inferredType,
           language: typeof rec.language === 'string' ? rec.language : languageFor(name),
-          subject:
-            typeof rec.subject === 'string' && rec.subject.trim()
-              ? rec.subject.trim().slice(0, 120)
-              : 'Personal workspace',
+          subject,
           file_size: size,
           mime_type: typeof rec.mime_type === 'string' ? rec.mime_type : undefined,
           source_device: 'Backup Restore',
@@ -1855,9 +2257,9 @@ export default function App() {
       }
 
       const existingSubjectNames = new Set(
-        workspace.subjects.map((s) => s.subject_name.toLowerCase())
+        currentWorkspace.subjects.map((s) => s.subject_name.toLowerCase())
       );
-      const existingSubjectIds = new Set(workspace.subjects.map((s) => s.id));
+      const existingSubjectIds = new Set(currentWorkspace.subjects.map((s) => s.id));
       const restoredSubjects: Subject[] = [];
       for (const item of incomingSubjectsRaw) {
         if (!item || typeof item !== 'object') continue;
@@ -1881,9 +2283,9 @@ export default function App() {
       }
 
       const existingFolderNames = new Set(
-        workspace.folders.map((f) => f.name.toLowerCase())
+        currentWorkspace.folders.map((f) => f.name.toLowerCase())
       );
-      const existingFolderIds = new Set(workspace.folders.map((f) => f.id));
+      const existingFolderIds = new Set(currentWorkspace.folders.map((f) => f.id));
       const restoredFolders: CustomFolder[] = [];
       for (const item of incomingFoldersRaw) {
         if (!item || typeof item !== 'object') continue;
@@ -1942,24 +2344,33 @@ export default function App() {
       type: 'confirm',
       title: 'Delete this workspace?',
       message:
-        'This clears the local profile, subjects, files, and activity on this browser immediately.',
+        'This clears your local profile, custom subjects, personal files, and activity on this browser. Locked IT111 & IT112 built-in files remain available.',
       confirmLabel: 'Delete workspace',
       onConfirm: async () => {
         clearLocalWorkspaceKeys();
         if (dbRef.current) {
           await deleteWorkspaceFromDb(dbRef.current);
         }
-        const resetState: WorkspaceData = {
+        const { data: resetState } = sanitizeWorkspaceData({
           ...DEFAULT_WORKSPACE,
           files: [],
-          subjects: [],
+          subjects: DEFAULT_WORKSPACE.subjects,
+          deletedBuiltInIds: Array.from(REMOVABLE_BUILT_IN_IDS),
           activity: [],
           devices: [],
           folders: [],
-        };
+        });
         setWorkspace(resetState);
+        void persistWorkspace(resetState);
+        const firstCode = resetState.files.find((f) => isCodeStudioFile(f));
+        setActiveFileId(firstCode?.id ?? null);
+        setEditorText(firstCode?.content || '');
+        setRunOutput('');
+        clearSelection();
+        setOpenFolder(null);
+        setOpenSubject(null);
         setModal(null);
-        showToast('Local workspace cleared');
+        showToast('Local workspace cleared (locked built-in files kept)');
       },
     });
   };
@@ -2047,7 +2458,7 @@ export default function App() {
                 Study<span className="text-[#8f5b06] dark:text-[#eab347]">space</span>
               </span>
               <span className="hidden font-mono text-[10px] font-medium text-[#575147] dark:text-[#a39d91] sm:block sm:mt-0.5">
-                File Code Manager
+                File Code Manager · {APP_VERSION_LABEL}
               </span>
             </div>
           </button>
@@ -2131,23 +2542,15 @@ export default function App() {
             )}
           </div>
 
-          <div
-            title={
-              wsConnected
-                ? `WebSocket connected · ${onlineCount} active ${onlineCount === 1 ? 'session' : 'sessions'}`
-                : 'Connecting to live workspace WebSocket…'
-            }
-            className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 font-mono text-[11px] font-medium text-[#575147] dark:text-[#a39d91] md:inline-flex"
-          >
-            <Radio
-              className={`h-3.5 w-3.5 ${
-                wsConnected ? 'text-[#236b5e] dark:text-[#eab347]' : 'text-[#8b8374]'
-              }`}
-            />
-            <span className={wsConnected ? 'text-[#181715] dark:text-[#f0ece2]' : ''}>
-              {wsConnected ? `Live · ${onlineCount}` : 'Syncing'}
-            </span>
-          </div>
+          {wsConnected && (
+            <div
+              title={`Live workspace connected · ${onlineCount} active ${onlineCount === 1 ? 'session' : 'sessions'}`}
+              className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 font-mono text-[11px] font-medium text-[#575147] dark:text-[#a39d91] md:inline-flex"
+            >
+              <Radio className="h-3.5 w-3.5 text-[#236b5e] dark:text-[#eab347]" />
+              <span className="text-[#181715] dark:text-[#f0ece2]">Live · {onlineCount}</span>
+            </div>
+          )}
 
           <PWAInstallButton />
 
@@ -2191,7 +2594,7 @@ export default function App() {
                   Study<span className="text-[#8f5b06] dark:text-[#eab347]">space</span>
                 </div>
                 <div className="truncate font-mono text-[10px] font-medium text-[#575147] dark:text-[#a39d91]">
-                  File Code Manager
+                  File Code Manager · {APP_VERSION_LABEL}
                 </div>
               </div>
               <button
@@ -2311,7 +2714,7 @@ export default function App() {
                   <span>WebSocket</span>
                 </span>
                 <span className="font-mono text-[11px] font-semibold text-[#181715] dark:text-[#eab347]">
-                  {wsConnected ? `Connected (${onlineCount})` : 'Connecting'}
+                  {wsConnected ? `Connected (${onlineCount})` : wsUnavailable ? 'Local mode' : 'Connecting'}
                 </span>
               </div>
             </div>
@@ -2391,8 +2794,10 @@ export default function App() {
                   </span>
                 </div>
                 <div className="mt-4 font-display text-xl font-bold text-[#f4f0e6]">IT Folder</div>
-                <div className="mt-1 text-xs text-[#b5afa2]">
-                  Tap to view IT111 &amp; IT112
+                <div className="mt-1 font-mono text-[11px] text-[#b5afa2]">
+                  {workspace.files.filter((f) => f.subject === 'IT111' && f.isBuiltIn).length} locked IT111 ·{' '}
+                  {workspace.files.filter((f) => f.subject === 'IT112').length} IT112 (
+                  {workspace.files.filter((f) => f.subject === 'IT112' && f.isBuiltIn).length} locked)
                 </div>
               </button>
 
@@ -2453,6 +2858,10 @@ export default function App() {
             onOpenSubjectModal={() => setModal({ type: 'subject' })}
             onSubjectMenu={(id) => {
               const target = workspace.subjects.find((s) => s.id === id);
+              if (target && (target.subject_name === 'IT111' || target.subject_name === 'IT112')) {
+                showToast(`${target.subject_name} is a built-in subject and cannot be removed.`);
+                return;
+              }
               setModal({
                 type: 'confirm',
                 title: `Remove ${target?.subject_name || 'subject'}?`,
@@ -2461,7 +2870,7 @@ export default function App() {
                 confirmLabel: 'Remove subject',
                     onConfirm: () => {
                   const affectedFiles = target
-                    ? workspace.files.filter((f) => f.subject === target.subject_name)
+                    ? workspaceRef.current.files.filter((f) => f.subject === target.subject_name)
                     : [];
                   const now = new Date().toISOString();
                   updateWorkspace((prev) => ({
@@ -2512,9 +2921,11 @@ export default function App() {
             activeFileId={activeFileId}
             editorText={editorText}
             runOutput={runOutput}
+            stdinOverride={convertStdinHint}
             onSelectFile={(id) => {
-              const f = workspace.files.find((x) => x.id === id);
+              const f = workspaceRef.current.files.find((x) => x.id === id);
               if (f) {
+                if (f.id !== activeFileId) setRunOutput('');
                 setActiveFileId(f.id);
                 setEditorText(f.content || '');
               }
@@ -2527,6 +2938,10 @@ export default function App() {
             onOpenSaveOptions={() => setModal({ type: 'save-options' })}
             onRunCode={handleRunCode}
             onDownloadFile={handleDownloadFile}
+            onConvertTextFile={(id) => setModal({ type: 'convert-txt', id })}
+            onImportTxtAndConvert={(file) => {
+              void handleImportTxtAndConvert(file);
+            }}
             onToast={showToast}
           />
         )}
@@ -2549,7 +2964,14 @@ export default function App() {
             onUploadFiles={handleUploadFiles}
             onOpenFile={handleOpenFile}
             onMoveFile={(id) => setModal({ type: 'move', id })}
-            onRenameFile={(id) => setModal({ type: 'rename', id })}
+            onRenameFile={(id) => {
+              const target = workspace.files.find((x) => x.id === id);
+              if (target?.isReadOnly) {
+                showToast(`"${target.file_name}" is a locked built-in file and cannot be renamed or changed.`);
+                return;
+              }
+              setModal({ type: 'rename', id });
+            }}
             onShareFile={(id) =>
               requestSensitiveAction('prepare file sharing', () =>
                 setModal({ type: 'share', id })
@@ -2557,6 +2979,7 @@ export default function App() {
             }
             onPropertiesFile={(id) => setModal({ type: 'properties', id })}
             onDeleteFile={handleDeleteFile}
+            onConvertTextFile={(id) => setModal({ type: 'convert-txt', id })}
             onFileMenu={(id) => setModal({ type: 'menu', id })}
             onFileQuickActions={handleStartSelectFile}
             onStartSelectMode={handleStartSelectMode}
@@ -2575,6 +2998,7 @@ export default function App() {
             activity={workspace.activity}
             devices={workspace.devices}
             theme={workspace.theme}
+            seasonalTheme={workspace.seasonalTheme || 'classic'}
             background={workspace.background}
             dbReady={dbReady}
             dbError={dbError}
@@ -2634,6 +3058,14 @@ export default function App() {
                 }).catch(() => undefined);
               }
             }}
+            onSetSeasonalTheme={(seasonalTheme: SeasonalThemeId) => {
+              updateWorkspace((prev) => ({ ...prev, seasonalTheme }));
+              const label =
+                seasonalTheme === 'auto'
+                  ? `Auto (${getSeasonLabel(resolveSeasonalTheme('auto'))})`
+                  : getSeasonLabel(resolveSeasonalTheme(seasonalTheme));
+              showToast(`Theme updated to ${label}`);
+            }}
             onSetBackground={(background) => {
               updateWorkspace((prev) => ({ ...prev, background }));
               if (cloudUserRef.current) {
@@ -2689,7 +3121,7 @@ export default function App() {
         )}
 
         <footer className="ios-line mt-12 border-t pb-6 pt-5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
-          Studyspace · File Code Manager · Built for students · Open Menu → Credits to view team contributions
+          Studyspace · File Code Manager {APP_VERSION_LABEL} · Built for students · Open Menu → Credits to view team contributions
         </footer>
       </main>
 
@@ -2763,8 +3195,13 @@ export default function App() {
         onDeleteFile={handleDeleteFile}
         onSaveEditor={handleSaveEditor}
         onSaveToDevice={() => {
-          handleSaveEditor();
-          if (activeFileId) handleDownloadFile(activeFileId);
+          const active = workspaceRef.current.files.find((f) => f.id === activeFileId);
+          if (active && !active.isReadOnly) {
+            handleSaveEditor();
+          }
+          if (active) {
+            handleDownloadFile(active.id, active.isReadOnly ? undefined : editorText);
+          }
         }}
         onSaveToFolder={() => {
           void handleSaveToFolder();
@@ -2774,11 +3211,24 @@ export default function App() {
           pendingSensitiveRef.current = null;
           setModal(null);
         }}
-        onSwitchToMenuAction={(next) => setModal(next)}
+        onSwitchToMenuAction={(next) => {
+          if (next?.type === 'rename') {
+            const target = workspaceRef.current.files.find((x) => x.id === next.id);
+            if (target?.isReadOnly) {
+              showToast(`"${target.file_name}" is a locked built-in file and cannot be renamed or changed.`);
+              return;
+            }
+          }
+          setModal(next);
+        }}
         onOpenSubject={(subjectName) => {
           setSection('Subjects');
           setOpenSubject(subjectName);
         }}
+        onConvertTextFile={handleConvertTextFile}
+        activeFileIsReadOnly={Boolean(
+          workspace.files.find((f) => f.id === activeFileId)?.isReadOnly
+        )}
       />
     </div>
   );

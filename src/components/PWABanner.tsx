@@ -18,7 +18,7 @@ export const PWAInstallButton: React.FC = () => {
         className="retro-btn-primary px-3 py-1.5 text-xs"
       >
         <Download className="h-3.5 w-3.5" />
-        <span className="hidden sm:inline">Install App</span>
+        <span className="hidden sm:inline">Save Website</span>
       </button>
     );
   }
@@ -32,7 +32,7 @@ export const PWAInstallButton: React.FC = () => {
           className="retro-btn-secondary px-3 py-1.5 text-xs"
         >
           <Smartphone className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
-          <span className="hidden sm:inline">Install on iOS</span>
+          <span className="hidden sm:inline">Save on iOS</span>
         </button>
 
         {showIOSGuide && (
@@ -45,12 +45,12 @@ export const PWAInstallButton: React.FC = () => {
                   <span className="retro-pip" />
                 </div>
                 <span className="font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
-                  iOS install
+                  Website shortcut
                 </span>
               </div>
               <div className="p-6">
                 <h3 className="font-display text-lg font-bold text-[#181715] dark:text-[#f0ece2]">
-                  Install on iPhone / iPad
+                  Save website on iPhone / iPad
                 </h3>
                 <p className="mt-2 text-sm leading-6 text-[#575147] dark:text-[#b5afa2]">
                   1. Tap the <strong>Share</strong> button in the Safari toolbar.
@@ -83,7 +83,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border-[1.5px] border-[#181715] bg-[#e3a82b] px-3.5 py-2 font-mono text-xs font-semibold text-[#181715] shadow-[3px_3px_0_#181715]">
       <WifiOff className="h-3.5 w-3.5 shrink-0" />
-      <span>Offline Mode · Local workspace &amp; JS/HTML still run</span>
+      <span>Offline · Website files &amp; JS/HTML still run</span>
     </div>
   );
 };
