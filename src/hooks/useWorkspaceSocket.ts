@@ -158,7 +158,9 @@ export function useWorkspaceSocket({
         };
 
         ws.onerror = () => {
-          ws.close();
+          if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) {
+            ws.close();
+          }
         };
       } catch {
         setConnected(false);
@@ -171,7 +173,10 @@ export function useWorkspaceSocket({
       disposed = true;
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (heartbeatTimerRef.current) window.clearInterval(heartbeatTimerRef.current);
-      wsRef.current?.close();
+      const ws = wsRef.current;
+      if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+        ws.close();
+      }
     };
   }, []);
 

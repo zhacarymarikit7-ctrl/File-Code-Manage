@@ -133,7 +133,7 @@ export function FilesView({
             <div className="font-mono text-xs font-medium text-[#8f5b06] dark:text-[#eab347]">
               File manager
             </div>
-            <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2]">
+            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2] sm:text-3xl">
               {openFolder}
             </h1>
             <p className="mt-1.5 text-sm text-[#575147] dark:text-[#a39d91]">
@@ -470,7 +470,7 @@ export function FilesView({
             <input
               type="file"
               multiple
-              className="hidden"
+              className="sr-only"
               onChange={(e) => {
                 const picked = Array.from(e.target.files || []);
                 e.target.value = '';

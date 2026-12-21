@@ -1,8 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { installCrossPlatformPolyfills } from './utils/platformCompat.ts';
 import { repairCorruptedLocalStorage } from './utils/workspaceRecovery.ts';
 import './index.css';
+
+installCrossPlatformPolyfills();
 
 function isIgnorableRuntimeMessage(message: string): boolean {
   const lower = message.toLowerCase();
@@ -51,18 +54,44 @@ if (typeof window !== 'undefined') {
   });
 
   if ('serviceWorker' in navigator) {
-    const hadController = Boolean(navigator.serviceWorker.controller);
-    let reloading = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController || reloading) return;
-      reloading = true;
-      window.location.reload();
-    });
+    if (import.meta.env.DEV) {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((registrations) => {
+          for (const reg of registrations) {
+            void reg.unregister();
+          }
+        })
+        .catch(() => {});
+      if ('caches' in window) {
+        void caches
+          .keys()
+          .then((keys) => {
+            for (const key of keys) {
+              if (key.includes('workbox')) {
+                void caches.delete(key);
+              }
+            }
+          })
+          .catch(() => {});
+      }
+    } else {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloading) return;
+        reloading = true;
+        window.location.reload();
+      });
+    }
   }
 }
 
-createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary>
-    <App />
-  </ErrorBoundary>
-);
+const rootElement = document.getElementById('root');
+if (rootElement) {
+  createRoot(rootElement).render(
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  );
+}

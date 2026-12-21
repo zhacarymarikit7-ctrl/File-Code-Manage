@@ -191,6 +191,9 @@ export function repairCorruptedLocalStorage(): number {
   stringKeys.forEach((key) => inspectKey(key, (val) => typeof val === 'string'));
   inspectKey('campus_profile', (val) => isPlainObject(val));
   inspectKey('campus_font_size', (val) => typeof val === 'number' && Number.isFinite(val));
+  inspectKey('fcm_security_events_v1', (val) => Array.isArray(val));
+  inspectKey('fcm_autobackup_snapshots_v1', (val) => Array.isArray(val));
+  inspectKey('fcm_shutdown_backup_v1', (val) => val === null || isPlainObject(val));
   inspectKey(
     'fcm_local_account',
     (val) =>
@@ -512,7 +515,12 @@ function sanitizeDevices(raw: unknown): { devices: DeviceConnection[]; repaired:
       repaired = true;
       continue;
     }
-    if (item.platform !== 'android' && item.platform !== 'windows') {
+    if (
+      item.platform !== 'android' &&
+      item.platform !== 'huawei' &&
+      item.platform !== 'windows' &&
+      item.platform !== 'macos'
+    ) {
       repaired = true;
       continue;
     }

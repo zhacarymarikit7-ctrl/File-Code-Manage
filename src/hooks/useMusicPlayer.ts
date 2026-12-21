@@ -17,6 +17,80 @@ import { resolveApiUrl } from '../utils/workspaceRecovery';
 
 const PREFS_KEY = 'fcm_music_prefs_v1';
 
+interface YTPlayerInstance {
+  playVideo?: () => void;
+  pauseVideo?: () => void;
+  stopVideo?: () => void;
+  destroy?: () => void;
+  loadVideoById?: (opts: { videoId: string; startSeconds?: number }) => void;
+  seekTo?: (seconds: number, allowSeekAhead?: boolean) => void;
+  mute?: () => void;
+  unMute?: () => void;
+  setVolume?: (volume: number) => void;
+  getCurrentTime?: () => number;
+  getDuration?: () => number;
+  getIframe?: () => HTMLIFrameElement | null;
+}
+
+interface YTNamespace {
+  Player: new (
+    el: HTMLElement,
+    options: {
+      width?: string | number;
+      height?: string | number;
+      videoId: string;
+      playerVars?: Record<string, string | number>;
+      events?: {
+        onReady?: (event: { target: YTPlayerInstance }) => void;
+        onStateChange?: (event: { data: number; target: YTPlayerInstance }) => void;
+        onError?: (event: { data: number }) => void;
+      };
+    }
+  ) => YTPlayerInstance;
+}
+
+declare global {
+  interface Window {
+    YT?: YTNamespace;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let ytApiPromise: Promise<YTNamespace | null> | null = null;
+
+function loadYouTubeIframeApi(): Promise<YTNamespace | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (window.YT?.Player) return Promise.resolve(window.YT);
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise<YTNamespace | null>((resolve) => {
+    let settled = false;
+    const finish = (yt: YTNamespace | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(yt);
+    };
+
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof prevReady === 'function') prevReady();
+      finish(window.YT || null);
+    };
+
+    if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
+      const script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      script.onerror = () => finish(null);
+      document.head.appendChild(script);
+    }
+
+    window.setTimeout(() => finish(window.YT?.Player ? window.YT : null), 10_000);
+  });
+
+  return ytApiPromise;
+}
+
 interface StoredMusicPrefs {
   autoPlay: boolean;
   volume: number;
@@ -52,7 +126,7 @@ export interface LoadedArtistAlbums {
 function loadPrefs(): StoredMusicPrefs {
   const defaults: StoredMusicPrefs = {
     autoPlay: true,
-    volume: 0.35,
+    volume: 0.65,
     muted: false,
     rainEnabled: true,
     shuffle: true,
@@ -128,8 +202,11 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
   const [shuffledAlbumQueue, setShuffledAlbumQueue] = useState<SpotifyAlbumCard[]>([]);
   const [queueIndex, setQueueIndex] = useState(0);
 
-  // Playable HTML5 preview audio + real catalog/tracklists + Spotify favorites & search
+  // Playable full-song player (YouTube IFrame + HTML5 fallback) + real catalog/tracklists + Spotify favorites & search
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ytHostRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
+  const playReqSeqRef = useRef(0);
   const previewQueueRef = useRef<PlayableTrackCard[]>([]);
   const previewIdxRef = useRef(0);
   const shuffleRef = useRef(shuffle);
@@ -137,9 +214,18 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
 
   const [currentPreviewTrack, setCurrentPreviewTrack] = useState<PlayableTrackCard | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [playbackLoading, setPlaybackLoading] = useState(false);
+  const [fullSongVideoId, setFullSongVideoId] = useState<string | null>(null);
   const [previewProgress, setPreviewProgress] = useState(0);
   const [previewDuration, setPreviewDuration] = useState(30);
   const [previewQueue, setPreviewQueue] = useState<PlayableTrackCard[]>([]);
+
+  const currentPreviewTrackRef = useRef<PlayableTrackCard | null>(null);
+  currentPreviewTrackRef.current = currentPreviewTrack;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
 
   const [publicAlbumsMap, setPublicAlbumsMap] = useState<Record<string, CatalogAlbumCard[]>>({});
   const [loadingPublicArtistKey, setLoadingPublicArtistKey] = useState<string | null>(null);
@@ -188,13 +274,21 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
   // Create shared HTML5 audio player for instant song playback
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const audio = new Audio();
-    audio.preload = 'none';
+    const audio = new Audio() as HTMLAudioElement & { playsInline?: boolean };
+    audio.playsInline = true;
+    audio.setAttribute('playsinline', '');
+    audio.setAttribute('webkit-playsinline', '');
+    audio.preload = 'metadata';
+    audio.muted = initialPrefs.muted;
     audio.volume = initialPrefs.muted ? 0 : Math.min(1, initialPrefs.volume);
     audioRef.current = audio;
 
     const onPlay = () => setPreviewPlaying(true);
     const onPause = () => setPreviewPlaying(false);
+    const onError = () => {
+      setPreviewPlaying(false);
+      onToast('Could not play this audio stream on your device.');
+    };
     const onTime = () => {
       setPreviewProgress(audio.currentTime || 0);
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
@@ -224,11 +318,13 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
       setCurrentPreviewTrack(nextTrack);
       setPreviewProgress(0);
       audio.src = nextTrack.previewUrl;
+      audio.load();
       void audio.play().catch(() => setPreviewPlaying(false));
     };
 
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
+    audio.addEventListener('error', onError);
     audio.addEventListener('timeupdate', onTime);
     audio.addEventListener('ended', onEnded);
 
@@ -237,6 +333,7 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
       audio.src = '';
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
+      audio.removeEventListener('error', onError);
       audio.removeEventListener('timeupdate', onTime);
       audio.removeEventListener('ended', onEnded);
       audioRef.current = null;
@@ -244,10 +341,21 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Keep HTML5 audio volume synced with player volume/mute
+  // Keep HTML5 audio and YouTube full-song player mute/volume synced with player settings
   useEffect(() => {
     if (audioRef.current) {
+      audioRef.current.muted = muted;
       audioRef.current.volume = muted ? 0 : Math.max(0, Math.min(1, volume));
+    }
+    const yt = ytPlayerRef.current;
+    if (yt) {
+      try {
+        if (muted) yt.mute?.();
+        else yt.unMute?.();
+        yt.setVolume?.(Math.round(Math.max(0, Math.min(1, volume)) * 100));
+      } catch {
+        // Ignore unready YT player calls
+      }
     }
   }, [muted, volume]);
 
@@ -273,7 +381,10 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
     engineRef.current?.setPreset(currentTrack);
   }, [currentTrack]);
 
-  // Auto-play relaxing background music on first user gesture (or immediately if allowed)
+  const trackIdxRef = useRef(trackIdx);
+  trackIdxRef.current = trackIdx;
+
+  // Auto-play relaxing background music on first valid mobile/desktop user gesture
   useEffect(() => {
     if (!autoPlay || isPlaying || userPausedRef.current) {
       if (!autoPlay || isPlaying) setWaitingForGesture(false);
@@ -282,47 +393,68 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
 
     let cancelled = false;
 
-    const tryStart = async () => {
+    const tryStart = async (fromGesture: boolean) => {
       if (cancelled || userPausedRef.current || !engineRef.current) return;
-      const started = await engineRef.current.start(AMBIENT_TRACKS[trackIdx] || AMBIENT_TRACKS[0]);
+      if (fromGesture) {
+        engineRef.current.unlockFromGesture();
+      }
+      const started = await engineRef.current.start(
+        AMBIENT_TRACKS[trackIdxRef.current] || AMBIENT_TRACKS[0]
+      );
       if (!cancelled && started) {
         setIsPlaying(true);
         setWaitingForGesture(false);
       }
     };
 
-    void tryStart();
+    void tryStart(false);
 
     const onFirstInteraction = () => {
       if (userPausedRef.current) return;
-      void tryStart();
+      void tryStart(true);
     };
 
-    window.addEventListener('pointerdown', onFirstInteraction, { passive: true });
-    window.addEventListener('keydown', onFirstInteraction, { passive: true });
+    window.addEventListener('click', onFirstInteraction, { passive: true, capture: true });
+    window.addEventListener('touchend', onFirstInteraction, { passive: true, capture: true });
+    window.addEventListener('keydown', onFirstInteraction, { passive: true, capture: true });
 
     return () => {
       cancelled = true;
-      window.removeEventListener('pointerdown', onFirstInteraction);
-      window.removeEventListener('keydown', onFirstInteraction);
+      window.removeEventListener('click', onFirstInteraction, { capture: true });
+      window.removeEventListener('touchend', onFirstInteraction, { capture: true });
+      window.removeEventListener('keydown', onFirstInteraction, { capture: true });
     };
-  }, [autoPlay, isPlaying, trackIdx]);
+  }, [autoPlay, isPlaying]);
 
-  // Gently advance/shuffle ambient mood every 2.5 minutes while playing
+  // Gently advance/shuffle ambient mood every 4 minutes when shuffle is enabled
   useEffect(() => {
-    if (!isPlaying) return;
+    if (!isPlaying || !shuffle) return;
     const id = window.setInterval(() => {
       setTrackIdx((prev) => {
-        if (shuffle && AMBIENT_TRACKS.length > 1) {
+        if (AMBIENT_TRACKS.length > 1) {
           let next = Math.floor(Math.random() * AMBIENT_TRACKS.length);
           if (next === prev) next = (prev + 1) % AMBIENT_TRACKS.length;
           return next;
         }
-        return (prev + 1) % AMBIENT_TRACKS.length;
+        return prev;
       });
-    }, 150_000);
+    }, 240_000);
     return () => window.clearInterval(id);
   }, [isPlaying, shuffle]);
+
+  const ensureAudibleLevel = useCallback(() => {
+    if (muted) {
+      setMuted(false);
+      engineRef.current?.setMuted(false);
+      if (audioRef.current) audioRef.current.muted = false;
+    }
+    if (volume <= 0.02) {
+      const nextVol = 0.65;
+      setVolume(nextVol);
+      engineRef.current?.setVolume(nextVol);
+      if (audioRef.current) audioRef.current.volume = nextVol;
+    }
+  }, [muted, volume]);
 
   const togglePlay = useCallback(async () => {
     const engine = engineRef.current;
@@ -334,15 +466,20 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
       setWaitingForGesture(false);
       return;
     }
+    if (audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+    }
+    ensureAudibleLevel();
+    engine.unlockFromGesture();
     userPausedRef.current = false;
     const ok = await engine.start(currentTrack);
     if (ok) {
       setIsPlaying(true);
       setWaitingForGesture(false);
     } else {
-      onToast('Tap Play again to start relaxing background music.');
+      onToast('Tap Play again to enable phone speaker audio.');
     }
-  }, [currentTrack, isPlaying, onToast]);
+  }, [currentTrack, ensureAudibleLevel, isPlaying, onToast]);
 
   const pauseAmbient = useCallback(() => {
     userPausedRef.current = true;
@@ -357,12 +494,17 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
     userPausedRef.current = false;
     const engine = engineRef.current;
     if (!engine) return;
+    if (audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+    }
+    ensureAudibleLevel();
+    engine.unlockFromGesture();
     const ok = await engine.start(AMBIENT_TRACKS[safeIdx]);
     if (ok) {
       setIsPlaying(true);
       setWaitingForGesture(false);
     }
-  }, []);
+  }, [ensureAudibleLevel]);
 
   const nextTrack = useCallback(() => {
     if (shuffle && AMBIENT_TRACKS.length > 1) {
@@ -700,13 +842,100 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
     spotifyDevices,
   ]);
 
+  const playHtmlFallback = useCallback(
+    async (track: PlayableTrackCard, reqSeq?: number) => {
+      if (reqSeq !== undefined && reqSeq !== playReqSeqRef.current) return;
+      let resolvedPreviewUrl = track.previewUrl;
+      if (!resolvedPreviewUrl) {
+        try {
+          const fallbackResp = await fetch(
+            resolveApiUrl(
+              `api/music/search?q=${encodeURIComponent(`${track.name} ${track.artistName}`)}`
+            )
+          );
+          if (reqSeq !== undefined && reqSeq !== playReqSeqRef.current) return;
+          if (fallbackResp.ok) {
+            const fallbackData = (await fallbackResp.json()) as { tracks?: PlayableTrackCard[] };
+            const match = (fallbackData.tracks || []).find((t) => Boolean(t.previewUrl));
+            if (match?.previewUrl) {
+              resolvedPreviewUrl = match.previewUrl;
+            }
+          }
+        } catch {
+          // Ignore fallback search failure
+        }
+      }
+
+      if (reqSeq !== undefined && reqSeq !== playReqSeqRef.current) return;
+      setPlaybackLoading(false);
+
+      if (resolvedPreviewUrl && audioRef.current) {
+        ensureAudibleLevel();
+        const playableTrack =
+          resolvedPreviewUrl === track.previewUrl
+            ? track
+            : { ...track, previewUrl: resolvedPreviewUrl };
+        setCurrentPreviewTrack(playableTrack);
+        setPreviewProgress(0);
+        setPreviewDuration(30);
+        audioRef.current.muted = false;
+        audioRef.current.volume = Math.max(volumeRef.current > 0.02 ? volumeRef.current : 0.65, 0.05);
+        audioRef.current.src = resolvedPreviewUrl;
+        audioRef.current.load();
+        try {
+          await audioRef.current.play();
+          onToast(`Playing "${track.name}" — ${track.artistName}`);
+        } catch {
+          setPreviewPlaying(false);
+          onToast('Tap Play again to start audio on your speaker.');
+        }
+      } else if (track.source === 'spotify') {
+        audioRef.current?.pause();
+        setCurrentPreviewTrack(track);
+        setPreviewPlaying(false);
+        onToast(`Opened "${track.name}" in the Spotify Player below`);
+      } else {
+        onToast(`Could not load audio for "${track.name}"`);
+      }
+    },
+    [ensureAudibleLevel, onToast]
+  );
+
+  const playHtmlFallbackRef = useRef(playHtmlFallback);
+  playHtmlFallbackRef.current = playHtmlFallback;
+
   const playTrackPreview = useCallback(
     async (track: PlayableTrackCard, queue?: PlayableTrackCard[]) => {
-      // Pause ambient synth so the song plays cleanly
+      const reqSeq = ++playReqSeqRef.current;
+
+      // Pause ambient synth and synchronously unlock mobile audio before any await
       engineRef.current?.pause();
+      engineRef.current?.unlockFromGesture();
       userPausedRef.current = true;
       setIsPlaying(false);
       setWaitingForGesture(false);
+
+      if (audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+      }
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.pauseVideo?.();
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (!track.previewUrl && audioRef.current) {
+        try {
+          audioRef.current.muted = false;
+          audioRef.current.src =
+            'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+          void audioRef.current.play().then(() => audioRef.current?.pause()).catch(() => undefined);
+        } catch {
+          // Ignore synchronous prime errors
+        }
+      }
 
       if (queue && queue.length > 0) {
         previewQueueRef.current = queue;
@@ -734,81 +963,324 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ trackUri: track.uri }),
             });
+            if (reqSeq !== playReqSeqRef.current) return;
             if (resp.ok) {
-              audioRef.current?.pause();
+              setFullSongVideoId(null);
+              setPlaybackLoading(false);
               setCurrentPreviewTrack(track);
               onToast(`Playing "${track.name}" on Spotify`);
               window.setTimeout(() => void refreshSpotifyPlayer(), 700);
               return;
             }
           } catch {
-            // Fall through to preview/embed
+            // Fall through to full-song YouTube / HTML5 preview
           }
         }
       }
 
-      if (track.previewUrl && audioRef.current) {
-        setCurrentPreviewTrack(track);
-        setPreviewProgress(0);
-        setPreviewDuration(30);
-        audioRef.current.src = track.previewUrl;
-        audioRef.current.volume = muted ? 0 : Math.max(0, Math.min(1, volume));
-        try {
-          await audioRef.current.play();
-          onToast(`Playing "${track.name}" — ${track.artistName}`);
-        } catch {
-          setPreviewPlaying(false);
-          onToast('Tap Play again to start audio playback.');
+      ensureAudibleLevel();
+      const expectedSec = track.durationMs > 0 ? Math.round(track.durationMs / 1000) : 210;
+      setCurrentPreviewTrack(track);
+      setPreviewProgress(0);
+      setPreviewDuration(expectedSec);
+      setPreviewPlaying(false);
+      setPlaybackLoading(true);
+      void loadYouTubeIframeApi();
+
+      try {
+        const resp = await fetch(
+          resolveApiUrl(
+            `api/music/full-track?title=${encodeURIComponent(track.name)}&artist=${encodeURIComponent(
+              track.artistName
+            )}&durationMs=${encodeURIComponent(String(track.durationMs || 0))}`
+          )
+        );
+        if (reqSeq !== playReqSeqRef.current) return;
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            match?: { videoId?: string; durationSec?: number } | null;
+          };
+          const videoId = data.match?.videoId;
+          if (videoId) {
+            if (data.match?.durationSec && data.match.durationSec > 0) {
+              setPreviewDuration(data.match.durationSec);
+            }
+            setFullSongVideoId(videoId);
+            onToast(`Playing full song: "${track.name}" — ${track.artistName}`);
+            return;
+          }
         }
-      } else if (track.source === 'spotify') {
-        audioRef.current?.pause();
-        setCurrentPreviewTrack(track);
-        setPreviewPlaying(false);
-        onToast(`Opened "${track.name}" in the Spotify Player below`);
-      } else {
-        onToast(`No audio preview available for "${track.name}"`);
+      } catch {
+        // Fall through to HTML5 audio preview
       }
+
+      if (reqSeq !== playReqSeqRef.current) return;
+      setFullSongVideoId(null);
+      await playHtmlFallback(track, reqSeq);
     },
-    [muted, onToast, refreshSpotifyPlayer, spotifyConnected, spotifyDevices, volume]
+    [ensureAudibleLevel, onToast, playHtmlFallback, refreshSpotifyPlayer, spotifyConnected, spotifyDevices]
   );
 
+  const advanceQueueOnEndRef = useRef<() => void>(() => {});
+  advanceQueueOnEndRef.current = () => {
+    const queue = previewQueueRef.current;
+    if (queue.length === 0) {
+      setPreviewPlaying(false);
+      return;
+    }
+    const nextIdx =
+      shuffleRef.current && queue.length > 1
+        ? (() => {
+            let pick = Math.floor(Math.random() * queue.length);
+            if (pick === previewIdxRef.current) pick = (pick + 1) % queue.length;
+            return pick;
+          })()
+        : (previewIdxRef.current + 1) % queue.length;
+    const nextTrack = queue[nextIdx];
+    if (nextTrack) {
+      void playTrackPreview(nextTrack, queue);
+    }
+  };
+
+  // Mount & drive persistent YouTube IFrame Player whenever fullSongVideoId is active
+  useEffect(() => {
+    if (!fullSongVideoId) return;
+    let cancelled = false;
+
+    const mountAndPlay = async () => {
+      const YT = await loadYouTubeIframeApi();
+      if (cancelled) return;
+      const host = ytHostRef.current;
+      if (!YT?.Player || !host) {
+        if (currentPreviewTrackRef.current) {
+          setFullSongVideoId(null);
+          void playHtmlFallbackRef.current(currentPreviewTrackRef.current);
+        }
+        return;
+      }
+
+      const existing = ytPlayerRef.current;
+      const existingIframe = existing?.getIframe?.();
+      if (existing && existingIframe && host.contains(existingIframe)) {
+        try {
+          if (mutedRef.current) existing.mute?.();
+          else existing.unMute?.();
+          existing.setVolume?.(Math.round(Math.max(0, Math.min(1, volumeRef.current)) * 100));
+          existing.loadVideoById?.({ videoId: fullSongVideoId, startSeconds: 0 });
+          existing.playVideo?.();
+          return;
+        } catch {
+          // Recreate cleanly below
+        }
+      }
+
+      if (existing) {
+        try {
+          existing.destroy?.();
+        } catch {
+          // Ignore
+        }
+        ytPlayerRef.current = null;
+      }
+
+      host.innerHTML = '';
+      const targetEl = document.createElement('div');
+      host.appendChild(targetEl);
+
+      ytPlayerRef.current = new YT.Player(targetEl, {
+        width: '100%',
+        height: '100%',
+        videoId: fullSongVideoId,
+        playerVars: {
+          autoplay: 1,
+          playsinline: 1,
+          controls: 1,
+          enablejsapi: 1,
+          rel: 0,
+          modestbranding: 1,
+          origin: window.location.origin,
+        },
+        events: {
+          onReady: (ev) => {
+            if (cancelled) return;
+            try {
+              if (mutedRef.current) ev.target.mute?.();
+              else ev.target.unMute?.();
+              ev.target.setVolume?.(Math.round(Math.max(0, Math.min(1, volumeRef.current)) * 100));
+              const dur = ev.target.getDuration?.() || 0;
+              if (dur > 0) setPreviewDuration(dur);
+              ev.target.playVideo?.();
+            } catch {
+              // Ignore
+            }
+          },
+          onStateChange: (ev) => {
+            if (cancelled) return;
+            if (ev.data === 1) {
+              setPreviewPlaying(true);
+              setPlaybackLoading(false);
+              const dur = ev.target.getDuration?.() || 0;
+              if (dur > 0) setPreviewDuration(dur);
+            } else if (ev.data === 2) {
+              setPreviewPlaying(false);
+              setPlaybackLoading(false);
+            } else if (ev.data === 3) {
+              setPlaybackLoading(true);
+            } else if (ev.data === 0) {
+              setPreviewPlaying(false);
+              setPlaybackLoading(false);
+              advanceQueueOnEndRef.current();
+            }
+          },
+          onError: () => {
+            if (cancelled) return;
+            setFullSongVideoId(null);
+            setPlaybackLoading(false);
+            if (currentPreviewTrackRef.current) {
+              void playHtmlFallbackRef.current(currentPreviewTrackRef.current);
+            }
+          },
+        },
+      });
+    };
+
+    void mountAndPlay();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fullSongVideoId]);
+
+  // Poll full-song progress while YouTube player is active until full track end
+  useEffect(() => {
+    if (!fullSongVideoId || !previewPlaying) return;
+    const id = window.setInterval(() => {
+      const yt = ytPlayerRef.current;
+      if (!yt) return;
+      try {
+        const cur = yt.getCurrentTime?.();
+        const dur = yt.getDuration?.();
+        if (typeof cur === 'number' && Number.isFinite(cur) && cur >= 0) {
+          setPreviewProgress(cur);
+        }
+        if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0) {
+          setPreviewDuration(dur);
+        }
+      } catch {
+        // Ignore transient player polling error
+      }
+    }, 450);
+    return () => window.clearInterval(id);
+  }, [fullSongVideoId, previewPlaying]);
+
+  // Clean up YouTube player on hook unmount
+  useEffect(() => {
+    return () => {
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy?.();
+        } catch {
+          // Ignore
+        }
+        ytPlayerRef.current = null;
+      }
+    };
+  }, []);
+
   const togglePreviewPlay = useCallback(async () => {
+    if (fullSongVideoId && ytPlayerRef.current) {
+      if (previewPlaying) {
+        ytPlayerRef.current.pauseVideo?.();
+      } else {
+        engineRef.current?.pause();
+        userPausedRef.current = true;
+        setIsPlaying(false);
+        ensureAudibleLevel();
+        ytPlayerRef.current.unMute?.();
+        ytPlayerRef.current.setVolume?.(
+          Math.round(Math.max(volume > 0.02 ? volume : 0.65, 0.05) * 100)
+        );
+        ytPlayerRef.current.playVideo?.();
+      }
+      return;
+    }
+
     const audio = audioRef.current;
     if (!audio || !currentPreviewTrack?.previewUrl) return;
     if (audio.paused) {
       engineRef.current?.pause();
       userPausedRef.current = true;
       setIsPlaying(false);
-      await audio.play().catch(() => undefined);
+      ensureAudibleLevel();
+      audio.muted = false;
+      audio.volume = Math.max(volume > 0.02 ? volume : 0.65, 0.05);
+      await audio.play().catch(() => {
+        onToast('Tap Play again to start audio on your speaker.');
+      });
     } else {
       audio.pause();
     }
-  }, [currentPreviewTrack]);
+  }, [currentPreviewTrack, ensureAudibleLevel, fullSongVideoId, onToast, previewPlaying, volume]);
+
+  const seekPreview = useCallback(
+    (seconds: number) => {
+      const clamped = Math.max(0, Math.min(previewDuration || 0, seconds));
+      setPreviewProgress(clamped);
+      if (fullSongVideoId && ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.seekTo?.(clamped, true);
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+      if (audioRef.current) {
+        audioRef.current.currentTime = clamped;
+      }
+    },
+    [fullSongVideoId, previewDuration]
+  );
 
   const stopPreview = useCallback(() => {
+    playReqSeqRef.current += 1;
+    if (ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.stopVideo?.();
+        ytPlayerRef.current.destroy?.();
+      } catch {
+        // Ignore
+      }
+      ytPlayerRef.current = null;
+    }
+    if (ytHostRef.current) {
+      ytHostRef.current.innerHTML = '';
+    }
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
     }
+    setFullSongVideoId(null);
+    setPlaybackLoading(false);
     setPreviewPlaying(false);
+    setPreviewProgress(0);
     setCurrentPreviewTrack(null);
   }, []);
 
   const skipPreview = useCallback(
     (dir: 1 | -1) => {
-      const playable = previewQueueRef.current.filter((t) => Boolean(t.previewUrl));
-      if (playable.length === 0) return;
-      const currentIdx = playable.findIndex((t) => t.id === currentPreviewTrack?.id);
+      const queue = previewQueueRef.current;
+      if (queue.length === 0) return;
+      const currentIdx = queue.findIndex((t) => t.id === currentPreviewTrack?.id);
       const nextIdx =
-        shuffle && playable.length > 1 && dir === 1
+        shuffle && queue.length > 1 && dir === 1
           ? (() => {
-              let pick = Math.floor(Math.random() * playable.length);
-              if (pick === currentIdx) pick = (pick + 1) % playable.length;
+              let pick = Math.floor(Math.random() * queue.length);
+              if (pick === currentIdx) pick = (pick + 1) % queue.length;
               return pick;
             })()
-          : (Math.max(currentIdx, 0) + dir + playable.length) % playable.length;
-      const next = playable[nextIdx];
-      if (next) void playTrackPreview(next, previewQueueRef.current);
+          : (Math.max(currentIdx, 0) + dir + queue.length) % queue.length;
+      const next = queue[nextIdx];
+      if (next) void playTrackPreview(next, queue);
     },
     [currentPreviewTrack?.id, playTrackPreview, shuffle]
   );
@@ -964,7 +1436,10 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
     nextTrack,
     prevTrack,
 
-    // Instant HTML5 playable song preview player + catalog/tracklists
+    // Full-song playback player + HTML5 fallback + catalog/tracklists
+    ytHostRef,
+    fullSongVideoId,
+    playbackLoading,
     currentPreviewTrack,
     previewPlaying,
     previewProgress,
@@ -972,6 +1447,7 @@ export function useMusicPlayer(onToast: (msg: string) => void) {
     previewQueue,
     playTrackPreview,
     togglePreviewPlay,
+    seekPreview,
     stopPreview,
     skipPreview,
     publicAlbumsMap,

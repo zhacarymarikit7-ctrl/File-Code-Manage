@@ -25,6 +25,12 @@ import { SystemHealthPanel } from './SystemHealthPanel';
 import { useLongPressList } from '../hooks/useLongPress';
 import { APP_VERSION_LABEL } from '../utils/appVersion';
 import { fmtSize, MAX_WORKSPACE_BYTES, timeAgo } from '../utils/fileHelpers';
+import {
+  detectDeviceEnvironment,
+  DEVICE_PRESETS,
+  type DetectedEnvironment,
+  type PlatformId,
+} from '../utils/platformCompat';
 import { getSeasonLabel, resolveSeasonalTheme, SEASONAL_THEMES } from '../utils/seasonalThemes';
 import type { SecurityEvent, SecurityOverview, SuspectProfile } from '../utils/securitySensor';
 import type {
@@ -71,7 +77,7 @@ interface SettingsViewProps {
   selectionMode?: boolean;
   onToggleSelectFile?: (id: number) => void;
   onConnectDevice: (device: DeviceConnection) => void;
-  onImportDeviceFiles: (files: File[], platform: 'android' | 'windows') => void;
+  onImportDeviceFiles: (files: File[], platform: PlatformId) => void;
   onToast: (msg: string) => void;
   securityOverview: SecurityOverview;
   securityEvents: SecurityEvent[];
@@ -140,7 +146,10 @@ export function SettingsView({
   const [profileDraft, setProfileDraft] = useState<UserProfile>(user);
   const [fbTab, setFbTab] = useState<'about' | 'files' | 'activity'>('about');
   const [originUsage, setOriginUsage] = useState<string>('Checking…');
-  const [selectedPlatform, setSelectedPlatform] = useState<'android' | 'windows' | null>(null);
+  const [selectedPlatform, setSelectedPlatform] = useState<PlatformId | null>(null);
+  const [detectedEnv, setDetectedEnv] = useState<DetectedEnvironment>(() =>
+    detectDeviceEnvironment()
+  );
   const [deviceName, setDeviceName] = useState('');
   const [folderPath, setFolderPath] = useState('');
   const [perm1, setPerm1] = useState(false);
@@ -149,6 +158,13 @@ export function SettingsView({
   useEffect(() => {
     setProfileDraft(user);
   }, [user]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const updateEnv = () => setDetectedEnv(detectDeviceEnvironment());
+    window.addEventListener('resize', updateEnv);
+    return () => window.removeEventListener('resize', updateEnv);
+  }, []);
 
   useEffect(() => {
     if (activeTab !== 'storage') return;
@@ -202,17 +218,13 @@ export function SettingsView({
 
   const publicFiles = files.filter((f) => f.subject !== 'Secret folder');
 
-  const selectDevicePreset = (platform: 'android' | 'windows') => {
+  const selectDevicePreset = (platform: PlatformId) => {
     setSelectedPlatform(platform);
     setPerm1(false);
     setPerm2(false);
-    if (platform === 'android') {
-      setDeviceName('Android Campus Tablet');
-      setFolderPath('/storage/emulated/0/Documents/Coursework');
-    } else {
-      setDeviceName('Windows Lab Laptop');
-      setFolderPath('C:\\Users\\Student\\Documents\\CodeVault');
-    }
+    const preset = DEVICE_PRESETS[platform];
+    setDeviceName(preset.defaultDeviceName);
+    setFolderPath(preset.defaultFolderPath);
   };
 
   const handleSavePrivacyInfo = (e: React.FormEvent) => {
@@ -231,7 +243,7 @@ export function SettingsView({
         <div className="font-mono text-xs font-semibold text-[#8f5b06] dark:text-[#eab347]">
           Website preferences &amp; profile
         </div>
-        <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2]">
+        <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2] sm:text-3xl">
           {activeTab === 'account'
             ? 'Account Profile'
             : activeTab === 'privacy'
@@ -567,29 +579,29 @@ export function SettingsView({
       )}
 
       {/* Rest of the Settings below Profile */}
-      <div className="grid items-start gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <div className="grid items-start gap-5 lg:grid-cols-[240px_minmax(0,1fr)] lg:gap-6">
         <nav
           aria-label="Settings sections"
-          className="ios-card p-2.5 lg:sticky lg:top-24"
+          className="ios-card p-2 lg:sticky lg:top-24 lg:p-2.5"
         >
-          <div className="space-y-1">
+          <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5 lg:block lg:space-y-1 lg:overflow-visible lg:pb-0">
             {tabs.map(([id, label, icon]) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => onSelectTab(id)}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition ${
+                className={`flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-left text-xs font-medium transition sm:text-sm lg:w-full lg:gap-3 lg:py-2.5 ${
                   activeTab === id
                     ? 'border-[1.5px] border-[#181715] bg-[#181715] text-[#f4c96b] shadow-[2px_2px_0_rgba(24,23,21,0.24)] dark:border-[#eab347] dark:bg-[#eab347] dark:text-[#141311] dark:shadow-[0_2px_0_#7c5610]'
                     : 'border-[1.5px] border-transparent text-[#3f3a32] hover:bg-[#e6dfd0] dark:text-[#cfc8bb] dark:hover:bg-[#23262e]'
                 }`}
               >
                 {icon}
-                <span className="flex-1 truncate">{label}</span>
+                <span className="truncate lg:flex-1">{label}</span>
               </button>
             ))}
           </div>
-          <div className="ios-line mt-2.5 flex items-center gap-2 border-t px-3 pb-1 pt-2.5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+          <div className="ios-line mt-2.5 hidden items-center gap-2 border-t px-3 pb-1 pt-2.5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91] lg:flex">
             <Globe className="h-3.5 w-3.5 shrink-0 text-[#8f5b06] dark:text-[#eab347]" />
             <span className="truncate">Studyspace Website · {APP_VERSION_LABEL}</span>
           </div>
@@ -644,7 +656,7 @@ export function SettingsView({
                     <input
                       type="file"
                       accept="image/*"
-                      className="hidden"
+                      className="sr-only"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = '';
@@ -796,7 +808,7 @@ export function SettingsView({
                     <input
                       type="file"
                       accept=".json,application/json"
-                      className="hidden"
+                      className="sr-only"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = '';
@@ -1027,7 +1039,7 @@ export function SettingsView({
                   <input
                     type="file"
                     accept=".json,application/json"
-                    className="hidden"
+                    className="sr-only"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       e.target.value = '';
@@ -1187,47 +1199,85 @@ export function SettingsView({
 
           {activeTab === 'bridge' && (
             <div className="space-y-4">
-              <div className="ios-card p-6">
-                <h2 className="font-display text-xl font-bold text-[#181715] dark:text-[#f0ece2]">
-                  Device &amp; Folder Import
-                </h2>
-                <p className="mt-1 text-xs leading-5 text-[#575147] dark:text-[#a39d91]">
-                  Save local device labels and import files directly into this website from Android, Windows, or macOS.
-                </p>
+              <div className="ios-card p-4 sm:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-xl font-bold text-[#181715] dark:text-[#f0ece2]">
+                      Device &amp; Folder Import
+                    </h2>
+                    <p className="mt-1 text-xs leading-5 text-[#575147] dark:text-[#a39d91]">
+                      Works across Android (9–12+), Huawei HarmonyOS / EMUI &amp; independent OSes, Windows (9–12), macOS, mini-phones, and tablets.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => selectDevicePreset(detectedEnv.recommendedPlatform)}
+                    className="retro-btn-secondary px-3 py-1.5 font-mono text-[11px]"
+                  >
+                    Use detected OS
+                  </button>
+                </div>
+
+                {/* Live Detected Device Summary */}
+                <div className="mt-4 grid gap-2 rounded-lg border border-[#23201b]/20 bg-[#efe9dc] p-3 text-xs dark:border-[#2e323b] dark:bg-[#131519] sm:grid-cols-3">
+                  <div>
+                    <div className="font-mono text-[10px] uppercase text-[#6d665b] dark:text-[#8f897d]">
+                      Operating System
+                    </div>
+                    <div className="mt-0.5 font-semibold text-[#181715] dark:text-[#f0ece2]">
+                      {detectedEnv.osLabel}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-mono text-[10px] uppercase text-[#6d665b] dark:text-[#8f897d]">
+                      Screen Form Factor
+                    </div>
+                    <div className="mt-0.5 font-semibold text-[#181715] dark:text-[#f0ece2]">
+                      {detectedEnv.formFactor} · {detectedEnv.viewportWidth}px
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-mono text-[10px] uppercase text-[#6d665b] dark:text-[#8f897d]">
+                      Browser &amp; Shortcuts
+                    </div>
+                    <div className="mt-0.5 font-semibold text-[#181715] dark:text-[#f0ece2]">
+                      {detectedEnv.browserLabel} · {detectedEnv.shortcutPrefix}
+                    </div>
+                  </div>
+                </div>
 
                 <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => selectDevicePreset('android')}
-                    className={`rounded-lg border-[1.5px] p-4 text-left transition ${
-                      selectedPlatform === 'android'
-                        ? 'border-[#8f5b06] bg-[#efe7d5] dark:border-[#eab347] dark:bg-[#23262e]'
-                        : 'border-[#23201b]/25 bg-[#fbf8f2] hover:border-[#8f5b06] hover:bg-[#efe7d5] dark:border-[#31353e] dark:bg-[#131519] dark:hover:border-[#eab347]/70'
-                    }`}
-                  >
-                    <div className="text-sm font-semibold text-[#181715] dark:text-[#f0ece2]">
-                      Android File Manager
-                    </div>
-                    <div className="mt-1 font-mono text-xs text-[#575147] dark:text-[#a39d91]">
-                      Android Storage Access
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => selectDevicePreset('windows')}
-                    className={`rounded-lg border-[1.5px] p-4 text-left transition ${
-                      selectedPlatform === 'windows'
-                        ? 'border-[#8f5b06] bg-[#efe7d5] dark:border-[#eab347] dark:bg-[#23262e]'
-                        : 'border-[#23201b]/25 bg-[#fbf8f2] hover:border-[#8f5b06] hover:bg-[#efe7d5] dark:border-[#31353e] dark:bg-[#131519] dark:hover:border-[#eab347]/70'
-                    }`}
-                  >
-                    <div className="text-sm font-semibold text-[#181715] dark:text-[#f0ece2]">
-                      Windows File Explorer
-                    </div>
-                    <div className="mt-1 font-mono text-xs text-[#575147] dark:text-[#a39d91]">
-                      Windows NTFS Sync Bridge
-                    </div>
-                  </button>
+                  {(['android', 'huawei', 'windows', 'macos'] as const).map((platformKey) => {
+                    const preset = DEVICE_PRESETS[platformKey];
+                    const active = selectedPlatform === platformKey;
+                    const recommended = detectedEnv.recommendedPlatform === platformKey;
+                    return (
+                      <button
+                        key={platformKey}
+                        type="button"
+                        onClick={() => selectDevicePreset(platformKey)}
+                        className={`rounded-lg border-[1.5px] p-3.5 text-left transition sm:p-4 ${
+                          active
+                            ? 'border-[#8f5b06] bg-[#efe7d5] dark:border-[#eab347] dark:bg-[#23262e]'
+                            : 'border-[#23201b]/25 bg-[#fbf8f2] hover:border-[#8f5b06] hover:bg-[#efe7d5] dark:border-[#31353e] dark:bg-[#131519] dark:hover:border-[#eab347]/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-sm font-semibold text-[#181715] dark:text-[#f0ece2]">
+                            {preset.title}
+                          </div>
+                          {recommended && (
+                            <span className="rounded bg-[#e3a82b]/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#754904] dark:bg-[#eab347]/20 dark:text-[#f4c96b]">
+                              Detected
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+                          {preset.subtitle}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {selectedPlatform && (
@@ -1267,7 +1317,7 @@ export function SettingsView({
                           onChange={(e) => setPerm2(e.target.checked)}
                           className="accent-[#e3a82b]"
                         />
-                        <span>Allow local browser file selection.</span>
+                        <span>Allow local browser file &amp; folder selection.</span>
                       </label>
                     </div>
                     <div className="mt-4 flex flex-wrap gap-2">
@@ -1294,7 +1344,21 @@ export function SettingsView({
                         <input
                           type="file"
                           multiple
-                          className="hidden"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const picked = Array.from(e.target.files || []);
+                            e.target.value = '';
+                            if (picked.length > 0) onImportDeviceFiles(picked, selectedPlatform);
+                          }}
+                        />
+                      </label>
+                      <label className="retro-btn-secondary cursor-pointer px-3.5 py-2 text-xs">
+                        Import folder
+                        <input
+                          type="file"
+                          multiple
+                          {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                          className="sr-only"
                           onChange={(e) => {
                             const picked = Array.from(e.target.files || []);
                             e.target.value = '';
@@ -1307,23 +1371,23 @@ export function SettingsView({
                 )}
               </div>
 
-              <div className="ios-card p-6">
+              <div className="ios-card p-4 sm:p-6">
                 <div className="font-display text-sm font-bold text-[#181715] dark:text-[#f0ece2]">
                   Connected devices ({devices.length})
                 </div>
                 {devices.length > 0 ? (
                   <div className="mt-3 divide-y divide-[#23201b]/15 dark:divide-[#2c3038]">
                     {devices.map((d, idx) => (
-                      <div key={idx} className="flex items-center justify-between py-3 text-xs">
-                        <div>
-                          <div className="font-semibold text-[#181715] dark:text-[#f0ece2]">
+                      <div key={idx} className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-[#181715] dark:text-[#f0ece2]">
                             {d.device_name}
                           </div>
-                          <div className="font-mono text-[#575147] dark:text-[#a39d91]">
-                            {d.platform} · {d.folder_path}
+                          <div className="break-all font-mono text-[#575147] dark:text-[#a39d91]">
+                            {DEVICE_PRESETS[d.platform]?.badge || d.platform} · {d.folder_path}
                           </div>
                         </div>
-                        <span className="font-mono font-semibold text-[#236b5e] dark:text-[#5cc2ae]">
+                        <span className="shrink-0 font-mono font-semibold text-[#236b5e] dark:text-[#5cc2ae]">
                           Connected
                         </span>
                       </div>
@@ -1331,7 +1395,7 @@ export function SettingsView({
                   </div>
                 ) : (
                   <div className="mt-2 text-xs text-[#575147] dark:text-[#a39d91]">
-                    No device connections yet.
+                    No device connections yet. Choose Android, Huawei, Windows, or macOS above.
                   </div>
                 )}
               </div>

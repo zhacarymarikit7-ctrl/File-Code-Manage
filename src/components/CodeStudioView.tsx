@@ -22,6 +22,7 @@ import {
   isTextFileCandidate,
 } from '../utils/codeAnalyzer';
 import { isCodeStudioFile, sortWorkspaceFiles } from '../utils/fileHelpers';
+import { detectDeviceEnvironment } from '../utils/platformCompat';
 import { resolveApiUrl } from '../utils/workspaceRecovery';
 import type { WorkspaceFile } from '../types/workspace';
 
@@ -87,6 +88,7 @@ export function CodeStudioView({
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [fileOpenTime, setFileOpenTime] = useState<string>('');
+  const shortcutPrefix = useMemo(() => detectDeviceEnvironment().shortcutPrefix, []);
   const [serverCapabilities, setServerCapabilities] = useState<{
     gcc: boolean;
     gpp: boolean;
@@ -260,7 +262,7 @@ export function CodeStudioView({
           <div className="font-mono text-xs font-medium text-[#8f5b06] dark:text-[#eab347]">
             Write, save &amp; execute
           </div>
-          <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2]">
+          <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2] sm:text-3xl">
             Code Studio
           </h1>
           <p className="mt-1.5 text-sm text-[#575147] dark:text-[#a39d91]">
@@ -282,7 +284,7 @@ export function CodeStudioView({
 
           {onImportTxtAndConvert && (
             <label
-              className="retro-btn-secondary cursor-pointer px-3.5 py-2 text-xs"
+              className="retro-btn-secondary cursor-pointer px-3 py-2 text-xs sm:px-3.5"
               title="Pick a .txt file to detect its language, convert to code, and run"
             >
               <Upload className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
@@ -290,7 +292,7 @@ export function CodeStudioView({
               <input
                 type="file"
                 accept=".txt,.text,.log,text/plain"
-                className="hidden"
+                className="sr-only"
                 onChange={(e) => {
                   const picked = e.target.files?.[0];
                   e.target.value = '';
@@ -322,7 +324,7 @@ export function CodeStudioView({
             title={
               isReadOnly
                 ? 'Locked built-in file — cannot be changed or overwritten'
-                : 'Save changes (Ctrl+S)'
+                : `Save changes (${shortcutPrefix}+S)`
             }
             className="retro-btn-amber px-4 py-2 text-xs disabled:cursor-not-allowed disabled:opacity-55"
           >
@@ -336,7 +338,7 @@ export function CodeStudioView({
             className="retro-btn-primary px-4 py-2 text-xs disabled:opacity-50"
             title={
               canRunNow
-                ? 'Compile and Run (Ctrl+Enter)'
+                ? `Compile and Run (${shortcutPrefix}+Enter)`
                 : 'Internet connection required to compile and run this language'
             }
           >
@@ -375,13 +377,13 @@ export function CodeStudioView({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 border-b border-[#23201b]/25 bg-[#f2ede0] px-4 py-2.5 dark:border-[#2c3038] dark:bg-[#17191e]">
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#23201b]/25 bg-[#f2ede0] px-3 py-2.5 dark:border-[#2c3038] dark:bg-[#17191e] sm:gap-2.5 sm:px-4">
           {codeFiles.length > 0 ? (
             <select
               aria-label="Select code file"
               value={activeFile?.id ?? ''}
               onChange={(e) => onSelectFile(Number(e.target.value))}
-              className="retro-input max-w-xs px-3 py-1.5 font-mono text-xs font-medium"
+              className="retro-input w-full max-w-full px-3 py-1.5 font-mono text-xs font-medium sm:w-auto sm:max-w-xs"
             >
               {codeFiles.map((file) => (
                 <option key={file.id} value={file.id}>
@@ -569,10 +571,10 @@ export function CodeStudioView({
 
         {activeFile ? (
           <>
-            <div className="retro-screen grid h-[420px] grid-cols-[54px_1fr]">
+            <div className="retro-screen grid h-[320px] grid-cols-[44px_1fr] sm:h-[400px] sm:grid-cols-[54px_1fr] lg:h-[440px]">
               <div
                 ref={gutterRef}
-                className={`font-mono overflow-hidden border-r border-[#262a33] bg-[#13161b]/95 py-4 pr-3 text-right text-[#7a756b] select-none ${fontScale.gutter}`}
+                className={`font-mono overflow-hidden border-r border-[#262a33] bg-[#13161b]/95 py-3 pr-2 text-right text-[#7a756b] select-none sm:py-4 sm:pr-3 ${fontScale.gutter}`}
               >
                 {lines.map((_, idx) => (
                   <div key={idx + 1}>{idx + 1}</div>
@@ -581,6 +583,8 @@ export function CodeStudioView({
               <textarea
                 id="code-editor"
                 spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
                 readOnly={isReadOnly}
                 value={code}
                 onScroll={handleEditorScroll}
@@ -603,19 +607,19 @@ export function CodeStudioView({
                     else onToast('Internet connection required to compile and run this language.');
                   }
                 }}
-                className={`font-mono h-full w-full resize-none bg-transparent p-4 text-[#f0eadc] caret-[#eab347] outline-none ${fontScale.editor}`}
+                className={`font-mono h-full w-full resize-none bg-transparent p-3 text-[#f0eadc] caret-[#eab347] outline-none sm:p-4 ${fontScale.editor}`}
                 aria-label="Code editor"
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#23201b]/25 bg-[#efe9db] px-4 py-2 font-mono text-[11px] text-[#575147] dark:border-[#2c3038] dark:bg-[#14161a] dark:text-[#a39d91]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#23201b]/25 bg-[#efe9db] px-3 py-2 font-mono text-[11px] text-[#575147] dark:border-[#2c3038] dark:bg-[#14161a] dark:text-[#a39d91] sm:px-4">
               <span>
                 Opened at {fileOpenTime} · {lines.length} {lines.length === 1 ? 'line' : 'lines'}
               </span>
               <span>
                 {isReadOnly
-                  ? 'Read-only built-in file · Ctrl+Enter to run'
-                  : 'Ctrl+S to save · Ctrl+Enter to run'}
+                  ? `Read-only built-in file · ${shortcutPrefix}+Enter to run`
+                  : `${shortcutPrefix}+S to save · ${shortcutPrefix}+Enter to run`}
               </span>
             </div>
           </>

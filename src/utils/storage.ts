@@ -196,6 +196,16 @@ export function openWorkspaceDb(): Promise<IDBDatabase> {
       reject(new Error('IndexedDB is unavailable in this browser'));
       return;
     }
+    let settled = false;
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cb();
+    };
+    const timer = window.setTimeout(() => {
+      finish(() => reject(new Error('Local database timed out; using browser fallback storage')));
+    }, 4000);
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -203,8 +213,17 @@ export function openWorkspaceDb(): Promise<IDBDatabase> {
         db.createObjectStore('workspace', { keyPath: 'key' });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('Could not open local workspace database'));
+    request.onsuccess = () => {
+      if (settled) {
+        request.result.close();
+        return;
+      }
+      finish(() => resolve(request.result));
+    };
+    request.onerror = () =>
+      finish(() => reject(request.error || new Error('Could not open local workspace database')));
+    request.onblocked = () =>
+      finish(() => reject(new Error('Local database is busy in another tab')));
   });
 }
 

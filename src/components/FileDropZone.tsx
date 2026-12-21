@@ -80,7 +80,7 @@ export function FileDropZone({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       className={`group relative cursor-pointer select-none rounded-lg border-2 border-dashed text-center transition duration-150 ${
-        compact ? 'p-4 sm:p-5' : 'p-7 sm:p-9'
+        compact ? 'p-3.5 sm:p-5' : 'p-5 sm:p-9'
       } ${
         isDragging
           ? 'border-[#8f5b06] bg-[#f4e8ca] shadow-[3px_3px_0_rgba(143,91,6,0.28)] dark:border-[#eab347] dark:bg-[#262013] dark:shadow-[0_3px_0_#07080a]'
@@ -91,8 +91,7 @@ export function FileDropZone({
         ref={inputRef}
         type="file"
         multiple
-        accept="*/*"
-        className="hidden"
+        className="sr-only"
         onClick={(e) => e.stopPropagation()}
         onChange={(e) => {
           const picked = Array.from(e.target.files || []);

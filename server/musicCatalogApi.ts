@@ -32,13 +32,22 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
+export interface FullTrackMatch {
+  videoId: string;
+  title: string;
+  channel: string;
+  durationSec: number;
+}
+
 const g = globalThis as typeof globalThis & {
   __publicMusicAlbumsCache?: Map<string, CacheEntry<PublicAlbumItem[]>>;
   __publicMusicTracksCache?: Map<string, CacheEntry<PublicTrackItem[]>>;
+  __publicFullTrackCache?: Map<string, CacheEntry<FullTrackMatch | null>>;
 };
 
 const albumsCache = (g.__publicMusicAlbumsCache ??= new Map());
 const tracksCache = (g.__publicMusicTracksCache ??= new Map());
+const fullTrackCache = (g.__publicFullTrackCache ??= new Map());
 
 function setBounded<T>(map: Map<string, CacheEntry<T>>, key: string, value: T): void {
   const now = Date.now();
@@ -230,4 +239,203 @@ export async function searchPublicSongs(query: string, limit = 25): Promise<Publ
       externalUrl: row.trackViewUrl || '',
       source: 'catalog' as const,
     }));
+}
+
+function parseLengthTextToSeconds(raw: string): number {
+  const parts = raw
+    .trim()
+    .split(':')
+    .map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+const FULL_TRACK_TTL_MS = 6 * 60 * 60 * 1000;
+
+export async function resolveFullTrackStream(
+  title: string,
+  artist: string,
+  expectedDurationMs = 0
+): Promise<FullTrackMatch | null> {
+  const cleanTitle = title.trim();
+  const cleanArtist = artist.trim();
+  if (!cleanTitle) return null;
+
+  const cacheKey = `${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}`;
+  const cached = fullTrackCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const query = `${cleanArtist} ${cleanTitle} official audio`.trim();
+  const searchResp = await fetch(
+    `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+    {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: AbortSignal.timeout(8000),
+    }
+  );
+  if (!searchResp.ok) {
+    throw new Error(`Full track lookup error (${searchResp.status})`);
+  }
+
+  const html = await searchResp.text();
+  const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
+  if (!match) return null;
+
+  interface YtVideoCandidate {
+    videoId: string;
+    title: string;
+    channel: string;
+    durationSec: number;
+    score: number;
+  }
+
+  let parsed: {
+    contents?: {
+      twoColumnSearchResultsRenderer?: {
+        primaryContents?: {
+          sectionListRenderer?: {
+            contents?: Array<{
+              itemSectionRenderer?: {
+                contents?: Array<{
+                  videoRenderer?: {
+                    videoId?: string;
+                    title?: { runs?: Array<{ text?: string }> };
+                    ownerText?: { runs?: Array<{ text?: string }> };
+                    lengthText?: { simpleText?: string };
+                  };
+                }>;
+              };
+            }>;
+          };
+        };
+      };
+    };
+  };
+
+  try {
+    parsed = JSON.parse(match[1]) as typeof parsed;
+  } catch {
+    return null;
+  }
+
+  const expectedSec = expectedDurationMs > 0 ? Math.round(expectedDurationMs / 1000) : 0;
+  const lowerTitleQuery = cleanTitle.toLowerCase();
+  const lowerArtistQuery = cleanArtist.toLowerCase();
+
+  const unwantedTerms = [
+    'karaoke',
+    'instrumental',
+    'cover',
+    'slowed',
+    'reverb',
+    'nightcore',
+    '8d audio',
+    '1 hour',
+    '10 hours',
+    'reaction',
+    'tutorial',
+    'guitar lesson',
+    'piano lesson',
+    'teaser',
+    'trailer',
+  ];
+
+  const candidates: YtVideoCandidate[] = [];
+  const sections =
+    parsed.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer
+      ?.contents || [];
+
+  for (const sec of sections) {
+    for (const item of sec.itemSectionRenderer?.contents || []) {
+      const v = item.videoRenderer;
+      if (!v?.videoId || !v.lengthText?.simpleText) continue;
+      if (!/^[A-Za-z0-9_-]{8,16}$/.test(v.videoId)) continue;
+
+      const candTitle = (v.title?.runs || []).map((r) => r.text || '').join('').trim();
+      const channel = (v.ownerText?.runs || []).map((r) => r.text || '').join('').trim();
+      const durationSec = parseLengthTextToSeconds(v.lengthText.simpleText);
+      if (!candTitle || durationSec < 45 || durationSec > 900) continue;
+
+      const lowerCand = candTitle.toLowerCase();
+      const lowerChan = channel.toLowerCase();
+      let score = 0;
+
+      if (lowerCand.includes('official audio') || lowerCand.includes('provided to youtube')) {
+        score += 35;
+      } else if (lowerCand.includes('official lyric')) {
+        score += 24;
+      } else if (lowerCand.includes('lyric')) {
+        score += 18;
+      } else if (lowerCand.includes('official')) {
+        score += 14;
+      }
+
+      if (lowerChan.includes('topic') || lowerChan.includes('vevo')) score += 16;
+      if (lowerArtistQuery && (lowerChan.includes(lowerArtistQuery) || lowerCand.includes(lowerArtistQuery))) {
+        score += 20;
+      }
+      if (lowerCand.includes(lowerTitleQuery)) score += 20;
+
+      for (const term of unwantedTerms) {
+        if (lowerCand.includes(term) && !lowerTitleQuery.includes(term)) {
+          score -= 35;
+        }
+      }
+
+      if (expectedSec > 0) {
+        const diff = Math.abs(durationSec - expectedSec);
+        if (diff <= 10) score += 45;
+        else if (diff <= 25) score += 28;
+        else if (diff <= 45) score += 12;
+        else if (diff > 90) score -= 25;
+      }
+
+      candidates.push({
+        videoId: v.videoId,
+        title: candTitle,
+        channel,
+        durationSec,
+        score,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+
+  for (const cand of candidates.slice(0, 6)) {
+    try {
+      const oembedResp = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(
+          `https://www.youtube.com/watch?v=${cand.videoId}`
+        )}&format=json`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (oembedResp.ok) {
+        const result: FullTrackMatch = {
+          videoId: cand.videoId,
+          title: cand.title,
+          channel: cand.channel,
+          durationSec: cand.durationSec,
+        };
+        while (fullTrackCache.size >= MAX_CACHE_ENTRIES) {
+          const oldest = fullTrackCache.keys().next().value;
+          if (!oldest) break;
+          fullTrackCache.delete(oldest);
+        }
+        fullTrackCache.set(cacheKey, { value: result, expiresAt: Date.now() + FULL_TRACK_TTL_MS });
+        return result;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  fullTrackCache.set(cacheKey, { value: null, expiresAt: Date.now() + 10 * 60 * 1000 });
+  return null;
 }

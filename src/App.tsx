@@ -115,6 +115,7 @@ import {
   isHtmlPreviewFile,
   isServerRunnableLanguage,
 } from './utils/codeAnalyzer';
+import { copyTextCrossPlatform, triggerBlobDownload } from './utils/platformCompat';
 import { getSeasonLabel, getThemeColorHex, resolveSeasonalTheme } from './utils/seasonalThemes';
 import {
   isSafePdfUrl,
@@ -532,6 +533,7 @@ export default function App() {
         setDbError(err instanceof Error ? err.message : 'Local database is unavailable');
         const { data: fallbackWorkspace } = sanitizeWorkspaceData(legacy);
         setWorkspace(fallbackWorkspace);
+        setDbReady(true);
         const firstCode = fallbackWorkspace.files.find((f) => isCodeStudioFile(f));
         setActiveFileId(firstCode?.id ?? null);
         setEditorText(firstCode?.content || '');
@@ -737,6 +739,9 @@ export default function App() {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       if (msg.includes('popup-closed-by-user')) {
         return 'Google sign-in popup was closed before finishing.';
+      }
+      if (msg.includes('popup-blocked') || msg.includes('operation-not-supported')) {
+        return 'Sign-in popup was blocked or unavailable on this OS/browser. Local workspace, Device Import, and JSON backups continue working offline.';
       }
       if (msg.includes('unauthorized-domain')) {
         return 'This domain is not authorized for Google Sign-In yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.';
@@ -1962,14 +1967,7 @@ export default function App() {
             ? { ...latest, content: contentOverride }
             : latest;
         const blob = await fetchFileBlob(targetFile);
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = f.file_name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        triggerBlobDownload(blob, f.file_name);
         setModal((prev) =>
           prev?.type === 'menu' || prev?.type === 'share' || prev?.type === 'quick-actions'
             ? null
@@ -2016,14 +2014,7 @@ export default function App() {
           zip.file(entryName, blob);
         }
         const archiveBlob = await zip.generateAsync({ type: 'blob' });
-        const url = URL.createObjectURL(archiveBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'selected-files.zip';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        triggerBlobDownload(archiveBlob, 'selected-files.zip');
         clearSelection();
         showToast(`Downloaded ${targets.length} files as ZIP`);
       } catch {
@@ -2063,12 +2054,8 @@ export default function App() {
     const text = `File: ${f.file_name}\nType: ${f.file_type.toUpperCase()}\nSize: ${fmtSize(
       f.file_size || 0
     )}\nFolder: ${f.subject || 'Personal workspace'}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast('File details copied');
-    } catch {
-      showToast('Clipboard unavailable in this browser');
-    }
+    const copied = await copyTextCrossPlatform(text);
+    showToast(copied ? 'File details copied' : 'Clipboard unavailable in this browser');
   };
 
   const handleRunCode = async (options?: {
@@ -2513,14 +2500,7 @@ export default function App() {
         null,
         2
       );
-      const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'campus-workspace-export.json';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      triggerBlobDownload(new Blob([data], { type: 'application/json' }), 'campus-workspace-export.json');
       showToast('Workspace export downloaded');
     });
   };
@@ -2797,24 +2777,24 @@ export default function App() {
 
       {/* Top Navigation */}
       <header className="ios-glass sticky top-0 z-30 border-b-[1.5px] border-[#23201b] dark:border-b dark:border-[#2f333c]">
-        <div className="mx-auto flex h-[70px] max-w-6xl items-center gap-3 px-4 md:gap-4 md:px-6">
+        <div className="mx-auto flex h-[64px] max-w-6xl items-center gap-2 px-2.5 sm:h-[70px] sm:gap-3 sm:px-4 md:gap-4 md:px-6">
           <button
             type="button"
             aria-label="Open navigation menu"
             onClick={() => setMenuOpen((v) => !v)}
-            className="retro-btn-secondary h-10 w-10 p-0"
+            className="retro-btn-secondary h-9 w-9 p-0 sm:h-10 sm:w-10"
           >
-            <Menu className="h-5 w-5" />
+            <Menu className="h-4 w-4 sm:h-5 sm:w-5" />
           </button>
 
           <button
             type="button"
             onClick={() => navigate('Dashboard')}
-            className="flex shrink-0 items-center gap-3 whitespace-nowrap"
+            className="flex shrink-0 items-center gap-2 whitespace-nowrap sm:gap-3"
           >
-            <BrandMark size={40} />
+            <BrandMark size={36} />
             <div className="text-left leading-none">
-              <span className="font-display text-xl font-extrabold tracking-tight text-[#181715] dark:text-[#f2eee4] sm:text-2xl">
+              <span className="font-display text-lg font-extrabold tracking-tight text-[#181715] dark:text-[#f2eee4] sm:text-2xl">
                 Study<span className="text-[#8f5b06] dark:text-[#eab347]">space</span>
               </span>
               <span className="hidden font-mono text-[10px] font-medium text-[#575147] dark:text-[#a39d91] sm:block sm:mt-0.5">
@@ -2823,8 +2803,8 @@ export default function App() {
             </div>
           </button>
 
-          <div className="relative mx-auto flex-1 max-w-lg">
-            <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#575147] dark:text-[#8f897e]" />
+          <div className="relative mx-auto min-w-0 flex-1 max-w-lg">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[#575147] dark:text-[#8f897e] sm:left-3.5 sm:top-3" />
             <input
               value={search}
               onFocus={() => setSearchFocused(true)}
@@ -2843,8 +2823,8 @@ export default function App() {
                   setSearchFocused(false);
                 }
               }}
-              placeholder="Search files, subjects, or pages"
-              className="retro-input w-full py-2 pl-10 pr-4 text-sm placeholder:text-[#736c60] dark:placeholder:text-[#7a756b]"
+              placeholder="Search files or subjects"
+              className="retro-input w-full py-1.5 pl-8 pr-2.5 text-xs placeholder:text-[#736c60] dark:placeholder:text-[#7a756b] sm:py-2 sm:pl-10 sm:pr-4 sm:text-sm"
             />
 
             {searchFocused && (
@@ -2985,7 +2965,7 @@ export default function App() {
         >
           <nav
             aria-label="Primary navigation"
-            className="flex h-full w-[300px] flex-col border-r-[1.5px] border-[#23201b] bg-[#f4efe3] p-4 shadow-[6px_0_0_rgba(24,23,21,0.18)] dark:border-r dark:border-[#31353e] dark:bg-[#15171b] dark:shadow-[8px_0_24px_rgba(0,0,0,0.65)]"
+            className="flex h-full w-[min(300px,86vw)] flex-col overflow-y-auto border-r-[1.5px] border-[#23201b] bg-[#f4efe3] p-4 shadow-[6px_0_0_rgba(24,23,21,0.18)] dark:border-r dark:border-[#31353e] dark:bg-[#15171b] dark:shadow-[8px_0_24px_rgba(0,0,0,0.65)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="ios-line mb-4 flex items-center gap-3 border-b px-1 pb-4 pt-1">
@@ -3252,14 +3232,14 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className={`mx-auto max-w-6xl p-4 md:p-6 ${selectionMode ? 'pb-28 md:pb-24' : ''}`}>
+      <main className={`mx-auto max-w-6xl p-3 sm:p-4 md:p-6 ${selectionMode ? 'pb-32 md:pb-24' : ''}`}>
         {section === 'Dashboard' && (
-          <div className="space-y-9">
-            <section className="mx-auto max-w-4xl pt-5 text-center md:pt-9">
+          <div className="space-y-7 sm:space-y-9">
+            <section className="mx-auto max-w-4xl pt-3 text-center sm:pt-5 md:pt-9">
               <p className="font-mono text-xs font-medium text-[#8f5b06] dark:text-[#eab347]">
                 Studyspace · File Code Manager
               </p>
-              <h1 className="mt-3 font-display text-4xl font-extrabold tracking-tight text-[#181715] dark:text-[#f2eee4] md:text-5xl">
+              <h1 className="mt-3 font-display text-2xl font-extrabold tracking-tight text-[#181715] dark:text-[#f2eee4] sm:text-4xl md:text-5xl">
                 {greeting}, <span className="text-[#8f5b06] dark:text-[#eab347]">{workspace.user.first_name || 'Student'}</span>
               </h1>
               <p className="mx-auto mt-2.5 max-w-xl text-sm text-[#575147] dark:text-[#a39d91]">
@@ -3663,7 +3643,7 @@ export default function App() {
           />
         )}
 
-        <footer className="ios-line mt-12 border-t pb-20 pt-5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+        <footer className="ios-line mt-12 border-t pb-24 pt-5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91] sm:pb-20">
           Studyspace {APP_VERSION_LABEL}
         </footer>
       </main>

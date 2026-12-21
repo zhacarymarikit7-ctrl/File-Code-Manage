@@ -86,7 +86,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
@@ -113,6 +113,10 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    build: {
+      target: ['es2020', 'chrome80', 'edge88', 'firefox80', 'safari14'],
+      cssTarget: ['chrome80', 'safari14'],
     },
     server: {
       host: true,

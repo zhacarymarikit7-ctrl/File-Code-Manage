@@ -51,7 +51,7 @@ export interface ActivityEntry {
 }
 
 export interface DeviceConnection {
-  platform: 'android' | 'windows';
+  platform: 'android' | 'huawei' | 'windows' | 'macos';
   device_name: string;
   folder_path: string;
   last_synced_at: string;

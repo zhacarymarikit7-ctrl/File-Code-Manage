@@ -37,6 +37,7 @@ import {
 import {
   fetchPublicAlbumTracks,
   fetchPublicArtistAlbums,
+  resolveFullTrackStream,
   searchPublicSongs,
 } from './server/musicCatalogApi.ts';
 import {
@@ -320,7 +321,7 @@ async function startServer() {
   // Real-time intrusion sensor & repeat offender firewall
   app.use(securitySensorMiddleware);
 
-  const apiLimiter = createRateLimiter(60_000, 60);
+  const apiLimiter = createRateLimiter(60_000, 240);
   const compileLimiter = createRateLimiter(60_000, 20);
   const reportLimiter = createRateLimiter(60_000, 25);
   let activeRuns = 0;
@@ -716,6 +717,23 @@ async function startServer() {
     } catch (err) {
       console.error('Music search error:', err instanceof Error ? err.message : err);
       res.status(502).json({ error: 'Could not search songs right now.' });
+    }
+  });
+
+  app.get('/api/music/full-track', async (req, res) => {
+    const title = sanitizeText(req.query['title'], 140);
+    const artist = sanitizeText(req.query['artist'], 120);
+    const durationMs = Math.max(0, Number(req.query['durationMs']) || 0);
+    if (!title) {
+      res.status(400).json({ error: 'Song title is required.' });
+      return;
+    }
+    try {
+      const match = await resolveFullTrackStream(title, artist, durationMs);
+      res.json({ match });
+    } catch (err) {
+      console.error('Full track resolve error:', err instanceof Error ? err.message : err);
+      res.json({ match: null });
     }
   });
 
@@ -1310,17 +1328,63 @@ conn.close()
   });
 
   if (!IS_PROD) {
+    if (process.env.DISABLE_HMR !== 'false') {
+      process.env.DISABLE_HMR = 'true';
+    }
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, allowedHosts: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
       appType: 'spa',
     });
+
+    // Vite 8 injects /@vite/client with a WebSocket to port 24678 even when server.hmr and
+    // server.ws are false in middlewareMode. Behind a single-port reverse proxy that throws
+    // "WebSocket closed without opened.", while skipping transport.connect() causes
+    // SendBeforeConnectError from plugins like vite-plugin-pwa (registerDevSW). Replace only
+    // wsTransport with an instant no-op transport so connect() marks isConnected=true cleanly.
+    if (process.env.DISABLE_HMR === 'true') {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed?.code) {
+            next();
+            return;
+          }
+          const patched = transformed.code.replace(
+            /(?:let\s+)?wsTransport\s*=\s*createWebSocketModuleRunnerTransport\(\{[\s\S]*?\}\);/g,
+            (match) =>
+              match.startsWith('let ')
+                ? 'let wsTransport = { async connect() {}, async disconnect() {}, async send() {} }; /* HMR WS disabled */'
+                : 'wsTransport = { async connect() {}, async disconnect() {}, async send() {} };'
+          );
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.send(patched);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/assets/') || req.path.startsWith('/api/')) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(distDir, 'index.html'), (err) => {
+        if (err) next(err);
+      });
     });
   }
 

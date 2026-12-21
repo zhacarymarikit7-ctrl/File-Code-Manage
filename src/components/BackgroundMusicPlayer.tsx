@@ -43,6 +43,14 @@ interface MiniMusicBarProps {
   onOpenStudio: (tab?: 'radio' | 'spotify') => void;
 }
 
+function formatPlaybackSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+  const total = Math.floor(sec);
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
 export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicBarProps) {
   const bottomClass = selectionMode ? 'bottom-28 sm:bottom-24' : 'bottom-4';
   const spotifyTrack = player.spotifyPlayback?.isPlaying ? player.spotifyPlayback.track : null;
@@ -54,10 +62,20 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
     : previewTrack
     ? previewTrack.name
     : player.currentTrack.title;
+  const timeText =
+    previewTrack && player.previewDuration > 0
+      ? `${formatPlaybackSec(player.previewProgress)} / ${formatPlaybackSec(
+          player.previewDuration
+        )}`
+      : '';
   const displaySub = spotifyTrack
     ? spotifyTrack.artist
     : previewTrack
-    ? `${previewTrack.artistName}${player.previewPlaying ? ' · Preview' : ' · Paused'}`
+    ? player.playbackLoading
+      ? `${previewTrack.artistName} · Loading full song…`
+      : `${previewTrack.artistName}${timeText ? ` · ${timeText}` : ''}${
+          player.fullSongVideoId ? ' · Full' : player.previewPlaying ? '' : ' · Paused'
+        }`
     : player.waitingForGesture && player.autoPlay
     ? 'Tap anywhere to auto-play'
     : player.isPlaying
@@ -66,16 +84,32 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
 
   return (
     <div
-      className={`fixed left-4 z-30 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border-[1.5px] border-[#23201b] bg-[#f7f3ea]/95 px-2.5 py-1.5 shadow-[3px_3px_0_rgba(24,23,21,0.28)] backdrop-blur-xs transition-all dark:border-[#eab347]/65 dark:bg-[#17191e]/95 dark:shadow-[0_3px_0_#060709] ${bottomClass}`}
+      style={
+        selectionMode
+          ? undefined
+          : { bottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' }
+      }
+      className={`fixed left-2.5 right-2.5 z-30 flex items-center gap-1.5 rounded-lg border-[1.5px] border-[#23201b] bg-[#f7f3ea]/95 px-2 py-1.5 shadow-[3px_3px_0_rgba(24,23,21,0.28)] backdrop-blur-xs transition-all dark:border-[#eab347]/65 dark:bg-[#17191e]/95 dark:shadow-[0_3px_0_#060709] sm:left-4 sm:right-auto sm:max-w-[calc(100vw-2rem)] sm:gap-2 sm:px-2.5 ${
+        selectionMode ? bottomClass : ''
+      }`}
       role="region"
       aria-label="Background music player"
     >
+      <div
+        ref={player.ytHostRef}
+        className={
+          player.fullSongVideoId
+            ? 'h-7 w-11 shrink-0 overflow-hidden rounded-sm border border-[#23201b]/40 bg-black sm:h-8 sm:w-14'
+            : 'hidden'
+        }
+      />
+
       <button
         type="button"
         onClick={() => {
           if (spotifyTrack) {
             void player.controlSpotify('pause');
-          } else if (previewTrack?.previewUrl) {
+          } else if (previewTrack && (player.fullSongVideoId || previewTrack.previewUrl)) {
             void player.togglePreviewPlay();
           } else {
             void player.togglePlay();
@@ -84,7 +118,9 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
         aria-label={isAnyPlaying ? 'Pause music' : 'Play relaxing music'}
         className="grid h-8 w-8 shrink-0 place-items-center rounded-md border border-[#181715] bg-[#181715] text-[#f4c96b] transition hover:bg-[#2a2722] dark:border-[#eab347] dark:bg-[#eab347] dark:text-[#141311]"
       >
-        {isAnyPlaying ? (
+        {player.playbackLoading && previewTrack ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : isAnyPlaying ? (
           <Pause className="h-3.5 w-3.5" />
         ) : (
           <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
@@ -94,7 +130,7 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
       <button
         type="button"
         onClick={() => onOpenStudio(spotifyTrack || previewTrack ? 'spotify' : 'radio')}
-        className="min-w-0 max-w-[165px] text-left sm:max-w-[205px]"
+        className="min-w-0 flex-1 text-left sm:flex-initial sm:max-w-[205px]"
         title="Open Music & Spotify Studio"
       >
         <div className="truncate font-display text-xs font-bold leading-tight text-[#181715] dark:text-[#f0ece2]">
@@ -110,7 +146,7 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
         onClick={() => {
           if (spotifyTrack) {
             void player.controlSpotify('next');
-          } else if (previewTrack?.previewUrl && player.previewQueue.length > 1) {
+          } else if (previewTrack && player.previewQueue.length > 1) {
             player.skipPreview(1);
           } else {
             player.nextTrack();
@@ -118,7 +154,7 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
         }}
         aria-label="Shuffle next track"
         title="Next / Shuffle"
-        className="rounded-md p-1.5 text-[#454038] transition hover:bg-[#e5ddcc] hover:text-[#181715] dark:text-[#b5afa2] dark:hover:bg-[#262a33] dark:hover:text-[#eab347]"
+        className="shrink-0 rounded-md p-1.5 text-[#454038] transition hover:bg-[#e5ddcc] hover:text-[#181715] dark:text-[#b5afa2] dark:hover:bg-[#262a33] dark:hover:text-[#eab347]"
       >
         <Shuffle className="h-3.5 w-3.5" />
       </button>
@@ -128,7 +164,7 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
         onClick={() => player.setMuted(!player.muted)}
         aria-label={player.muted ? 'Unmute music' : 'Mute music'}
         title={player.muted ? 'Unmute' : 'Mute'}
-        className="hidden rounded-md p-1.5 text-[#454038] transition hover:bg-[#e5ddcc] hover:text-[#181715] dark:text-[#b5afa2] dark:hover:bg-[#262a33] dark:hover:text-[#eab347] sm:inline-flex"
+        className="inline-flex shrink-0 rounded-md p-1.5 text-[#454038] transition hover:bg-[#e5ddcc] hover:text-[#181715] dark:text-[#b5afa2] dark:hover:bg-[#262a33] dark:hover:text-[#eab347]"
       >
         {player.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
       </button>
@@ -136,7 +172,7 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
       <button
         type="button"
         onClick={() => onOpenStudio('spotify')}
-        className="rounded-md border border-[#8f5b06]/40 bg-[#f2e4c2] px-2 py-1 font-mono text-[10px] font-semibold text-[#5a3700] transition hover:border-[#8f5b06] dark:border-[#eab347]/45 dark:bg-[#272011] dark:text-[#f4c96b]"
+        className="shrink-0 rounded-md border border-[#8f5b06]/40 bg-[#f2e4c2] px-2 py-1 font-mono text-[10px] font-semibold text-[#5a3700] transition hover:border-[#8f5b06] dark:border-[#eab347]/45 dark:bg-[#272011] dark:text-[#f4c96b]"
         title="Open Spotify artists, favorites & search"
       >
         {player.spotifyConnected ? 'Spotify' : 'Songs'}
@@ -392,8 +428,7 @@ export function MusicStudioModal({
       return;
     }
 
-    const playable = tracks.filter((t) => Boolean(t.previewUrl));
-    if (playable.length === 0) {
+    if (tracks.length === 0) {
       if (album.source === 'spotify') {
         player.setEmbedTarget({
           kind: 'album',
@@ -404,7 +439,7 @@ export function MusicStudioModal({
       }
       return;
     }
-    const queue = shuffleFirst ? shuffleArray(playable) : playable;
+    const queue = shuffleFirst ? shuffleArray(tracks) : tracks;
     await player.playTrackPreview(queue[0], queue);
   };
 
@@ -483,14 +518,9 @@ export function MusicStudioModal({
   const callbackUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : '';
 
-  const previewPct =
-    player.previewDuration > 0
-      ? Math.min(100, Math.round((player.previewProgress / player.previewDuration) * 100))
-      : 0;
-
   return (
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-2 backdrop-blur-xs sm:p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -499,7 +529,7 @@ export function MusicStudioModal({
         role="dialog"
         aria-modal="true"
         aria-label="Background Music and Spotify Studio"
-        className="ios-card flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden"
+        className="ios-card flex max-h-[92vh] max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden"
       >
         {/* Window Chrome Header */}
         <div className="retro-chrome-bar shrink-0 flex-wrap gap-2">
@@ -568,7 +598,7 @@ export function MusicStudioModal({
           </div>
         </div>
 
-        {/* Sticky Now-Playing Bar when a song preview is loaded */}
+        {/* Sticky Now-Playing Bar when a song is loaded */}
         {player.currentPreviewTrack && (
           <div className="shrink-0 border-b border-[#2c303a] bg-[#15171c] px-5 py-2.5 text-[#f0ece2]">
             <div className="flex flex-wrap items-center gap-3">
@@ -593,14 +623,34 @@ export function MusicStudioModal({
                   {player.currentPreviewTrack.albumName
                     ? ` · ${player.currentPreviewTrack.albumName}`
                     : ''}
-                  {player.currentPreviewTrack.previewUrl ? ' · Playable preview' : ' · Spotify player'}
+                  {player.playbackLoading
+                    ? ' · Loading full song…'
+                    : player.fullSongVideoId
+                    ? ' · Full song playback'
+                    : player.currentPreviewTrack.previewUrl
+                    ? ' · 30s Preview'
+                    : ' · Spotify player'}
                 </div>
-                {player.currentPreviewTrack.previewUrl && (
-                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-[#2a2e37]">
-                    <div
-                      className="h-full bg-[#eab347] transition-all"
-                      style={{ width: `${previewPct}%` }}
+                {(player.fullSongVideoId || player.currentPreviewTrack.previewUrl) && (
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <span className="w-9 font-mono text-[10px] text-[#b5afa2]">
+                      {formatPlaybackSec(player.previewProgress)}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, Math.round(player.previewDuration))}
+                      value={Math.min(
+                        Math.round(player.previewProgress),
+                        Math.max(1, Math.round(player.previewDuration))
+                      )}
+                      onChange={(e) => player.seekPreview(Number(e.target.value))}
+                      aria-label="Seek song position"
+                      className="h-1 flex-1 cursor-pointer accent-[#eab347]"
                     />
+                    <span className="w-9 text-right font-mono text-[10px] text-[#b5afa2]">
+                      {formatPlaybackSec(player.previewDuration)}
+                    </span>
                   </div>
                 )}
               </div>
@@ -617,11 +667,13 @@ export function MusicStudioModal({
                 <button
                   type="button"
                   onClick={() => void player.togglePreviewPlay()}
-                  disabled={!player.currentPreviewTrack.previewUrl}
+                  disabled={!player.fullSongVideoId && !player.currentPreviewTrack.previewUrl}
                   aria-label={player.previewPlaying ? 'Pause song' : 'Play song'}
                   className="grid h-9 w-9 place-items-center rounded-md bg-[#eab347] text-[#141311] disabled:opacity-45"
                 >
-                  {player.previewPlaying ? (
+                  {player.playbackLoading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : player.previewPlaying ? (
                     <Pause className="h-4 w-4" />
                   ) : (
                     <Play className="ml-0.5 h-4 w-4" />

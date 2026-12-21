@@ -3,10 +3,10 @@
 
 @layer base {
   :root {
-    --font-display: 'Bricolage Grotesque', 'Public Sans', system-ui, sans-serif;
-    --font-sans: 'Public Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'Bricolage Grotesque', 'Public Sans', 'HarmonyOS Sans', 'Roboto', 'Segoe UI', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --font-sans: 'Public Sans', 'HarmonyOS Sans', 'Roboto', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-quote: 'Playfair Display', Georgia, 'Times New Roman', serif;
-    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
 
     --retro-canvas: #ebe5d8;
     --retro-surface: #f7f3ea;
@@ -22,6 +22,8 @@
     --retro-accent-hover: #edb840;
     --retro-accent-ink: #8f5b06;
     --retro-accent-soft: #f4c96b;
+    --retro-accent-ring: rgba(227, 168, 43, 0.24);
+    --retro-accent-border-soft: rgba(227, 168, 43, 0.52);
     --retro-btn-ink: #181715;
     --retro-btn-shadow: #7c5610;
     --retro-hover-bg: #efe7d5;
@@ -46,6 +48,8 @@
     --retro-accent-hover: #f4c96b;
     --retro-accent-ink: #eab347;
     --retro-accent-soft: #f4c96b;
+    --retro-accent-ring: rgba(234, 179, 71, 0.2);
+    --retro-accent-border-soft: rgba(234, 179, 71, 0.45);
     --retro-btn-ink: #141311;
     --retro-btn-shadow: #7c5610;
     --retro-hover-bg: #282c34;
@@ -55,14 +59,34 @@
     --retro-ambient: transparent;
   }
 
+  html {
+    overflow-x: hidden;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: var(--retro-canvas);
     color: var(--retro-ink);
     margin: 0;
     min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  a,
+  [role="button"],
+  select,
+  input[type="checkbox"],
+  input[type="radio"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
 
   .dark body {
@@ -347,7 +371,7 @@
 .retro-input:focus {
   border-color: var(--retro-accent-ink);
   background-color: #ffffff;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--retro-accent) 24%, transparent);
+  box-shadow: 0 0 0 3px var(--retro-accent-ring);
   outline: none;
 }
 
@@ -361,7 +385,7 @@
 .dark .retro-input:focus {
   border-color: var(--retro-accent);
   background-color: var(--retro-tray);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--retro-accent) 18%, transparent);
+  box-shadow: 0 0 0 3px var(--retro-accent-ring);
   outline: none;
 }
 
@@ -417,7 +441,7 @@
 
 .dark .retro-pip-accent,
 .retro-chrome-bar-dark .retro-pip-accent {
-  border-color: color-mix(in srgb, var(--retro-accent) 60%, transparent);
+  border-color: var(--retro-accent-border-soft);
   background-color: var(--retro-accent);
 }
 
@@ -585,6 +609,8 @@
   --retro-accent-hover: #d86d88;
   --retro-accent-ink: #8f2f49;
   --retro-accent-soft: #f9b8c8;
+  --retro-accent-ring: rgba(201, 92, 120, 0.22);
+  --retro-accent-border-soft: rgba(201, 92, 120, 0.48);
   --retro-btn-ink: #fff9fb;
   --retro-btn-shadow: #6e2337;
   --retro-hover-bg: #e7eee2;
@@ -608,6 +634,8 @@
   --retro-accent-hover: #f5a6b9;
   --retro-accent-ink: #eb8aa2;
   --retro-accent-soft: #f5a6b9;
+  --retro-accent-ring: rgba(235, 138, 162, 0.2);
+  --retro-accent-border-soft: rgba(235, 138, 162, 0.45);
   --retro-btn-ink: #1c1014;
   --retro-btn-shadow: #7a3648;
   --retro-hover-bg: #222e27;
@@ -631,6 +659,8 @@
   --retro-accent-hover: #219eae;
   --retro-accent-ink: #10606b;
   --retro-accent-soft: #9ce4ee;
+  --retro-accent-ring: rgba(27, 138, 153, 0.22);
+  --retro-accent-border-soft: rgba(27, 138, 153, 0.48);
   --retro-btn-ink: #f6feff;
   --retro-btn-shadow: #0d4b54;
   --retro-hover-bg: #e8ece8;
@@ -654,6 +684,8 @@
   --retro-accent-hover: #64d1e0;
   --retro-accent-ink: #3ec1d3;
   --retro-accent-soft: #7bdbe8;
+  --retro-accent-ring: rgba(62, 193, 211, 0.2);
+  --retro-accent-border-soft: rgba(62, 193, 211, 0.45);
   --retro-btn-ink: #0b191d;
   --retro-btn-shadow: #175c66;
   --retro-hover-bg: #1e2f37;
@@ -677,6 +709,8 @@
   --retro-accent-hover: #d86a3a;
   --retro-accent-ink: #8f3914;
   --retro-accent-soft: #f6b89a;
+  --retro-accent-ring: rgba(201, 91, 43, 0.22);
+  --retro-accent-border-soft: rgba(201, 91, 43, 0.48);
   --retro-btn-ink: #fffaf7;
   --retro-btn-shadow: #6e2a0d;
   --retro-hover-bg: #efe2d1;
@@ -700,6 +734,8 @@
   --retro-accent-hover: #f2966b;
   --retro-accent-ink: #e87a48;
   --retro-accent-soft: #f5a884;
+  --retro-accent-ring: rgba(232, 122, 72, 0.2);
+  --retro-accent-border-soft: rgba(232, 122, 72, 0.45);
   --retro-btn-ink: #1e110a;
   --retro-btn-shadow: #7a3617;
   --retro-hover-bg: #2a2019;
@@ -723,6 +759,8 @@
   --retro-accent-hover: #3b7ec7;
   --retro-accent-ink: #1d4e85;
   --retro-accent-soft: #b2d4f8;
+  --retro-accent-ring: rgba(47, 111, 181, 0.22);
+  --retro-accent-border-soft: rgba(47, 111, 181, 0.48);
   --retro-btn-ink: #f7fbff;
   --retro-btn-shadow: #163b66;
   --retro-hover-bg: #e4ebf3;
@@ -746,6 +784,8 @@
   --retro-accent-hover: #8cc4f9;
   --retro-accent-ink: #6bb0f5;
   --retro-accent-soft: #9dcdf9;
+  --retro-accent-ring: rgba(107, 176, 245, 0.2);
+  --retro-accent-border-soft: rgba(107, 176, 245, 0.45);
   --retro-btn-ink: #0b1622;
   --retro-btn-shadow: #225080;
   --retro-hover-bg: #1e2937;
@@ -783,5 +823,19 @@
 }
 
 :root[data-season]:not([data-season="classic"]).dark .retro-card-dark {
-  border-color: color-mix(in srgb, var(--retro-accent) 45%, transparent);
+  border-color: var(--retro-accent-border-soft);
+}
+
+/* Cross-screen safe-area & mini-phone scroll helpers */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

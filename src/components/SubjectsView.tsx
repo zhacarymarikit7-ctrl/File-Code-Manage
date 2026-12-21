@@ -51,7 +51,24 @@ export function SubjectsView({
   if (openSubject) {
     const subject = subjects.find((s) => s.subject_name === openSubject);
     if (!subject) {
-      return null;
+      return (
+        <div className="ios-card p-6 text-center">
+          <h2 className="font-display text-lg font-bold text-[#181715] dark:text-[#f0ece2]">
+            Subject unavailable
+          </h2>
+          <p className="mt-1.5 text-xs text-[#575147] dark:text-[#a39d91]">
+            &ldquo;{openSubject}&rdquo; was removed or renamed.
+          </p>
+          <button
+            type="button"
+            onClick={() => onSelectSubject(null)}
+            className="retro-btn-primary mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Back to all subjects</span>
+          </button>
+        </div>
+      );
     }
     const subjectFiles = files.filter((f) => f.subject === subject.subject_name);
     const portalFiles = subjectFiles.filter(isCombinedPortalFile);
@@ -67,7 +84,7 @@ export function SubjectsView({
             <div className="font-mono text-xs font-medium text-[#8f5b06] dark:text-[#eab347]">
               Subject library
             </div>
-            <h1 className="mt-1 font-display text-3xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2]">
+            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#181715] dark:text-[#f0ece2] sm:text-3xl">
               {subject.subject_name}
             </h1>
             <p className="mt-1.5 text-sm text-[#575147] dark:text-[#a39d91]">
@@ -90,8 +107,7 @@ export function SubjectsView({
               <input
                 type="file"
                 multiple
-                accept="*/*"
-                className="hidden"
+                className="sr-only"
                 onChange={(e) => {
                   const picked = Array.from(e.target.files || []);
                   e.target.value = '';

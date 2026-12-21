@@ -295,7 +295,7 @@ export function recordSecurityEvent(input: {
 }
 
 const SENSITIVE_PROBE_RE =
-  /\/(?:\.env(?:\.[a-z0-9_-]+)?|\.git(?:\/|$)|\.htaccess|\.htpasswd|wp-admin|wp-login\.php|wp-config\.php|xmlrpc\.php|phpmyadmin|admin\.php|server\.ts|server\.js|package\.json|firestore\.rules|firebase-applet-config\.json|actuator|cgi-bin|etc\/passwd|proc\/self|id_rsa|config\.php)/i;
+  /\/(?:\.env(?:\.[a-z0-9_-]+)?|\.git(?:\/|$)|\.htaccess|\.htpasswd|wp-admin|wp-login\.php|wp-config\.php|xmlrpc\.php|phpmyadmin|admin\.php|server\.ts|server\.js|package\.json|firestore\.rules|actuator|cgi-bin|etc\/passwd|proc\/self|id_rsa|config\.php)/i;
 
 const TRAVERSAL_RE = /(?:\.\.[\\/]|%2e%2e|%252e%252e|%00|\0)/i;
 
@@ -364,6 +364,34 @@ const EXEMPT_BLOCK_PATHS = new Set([
   '/api/system/heal',
 ]);
 
+function isFrontendAssetPath(pathname: string): boolean {
+  if (pathname === '/' || pathname === '/index.html') return true;
+  if (
+    pathname.startsWith('/src/') ||
+    pathname.startsWith('/assets/') ||
+    pathname.startsWith('/@vite/') ||
+    pathname.startsWith('/@react-refresh') ||
+    pathname.startsWith('/@vite-plugin-pwa/') ||
+    pathname.startsWith('/@fs/') ||
+    pathname.startsWith('/@id/') ||
+    pathname.startsWith('/node_modules/')
+  ) {
+    return true;
+  }
+  return (
+    pathname === '/firebase-applet-config.json' ||
+    pathname === '/manifest.webmanifest' ||
+    pathname === '/dev-sw.js' ||
+    pathname === '/sw.js' ||
+    pathname === '/registerSW.js' ||
+    pathname.startsWith('/workbox-') ||
+    pathname === '/favicon.ico' ||
+    pathname === '/icon.svg' ||
+    pathname === '/apple-touch-icon.png' ||
+    /^\/pwa-[^/]+\.png$/.test(pathname)
+  );
+}
+
 export function securitySensorMiddleware(req: Request, res: Response, next: NextFunction): void {
   const rawUrl = req.originalUrl || req.url || '/';
   const pathname = req.path || rawUrl.split('?')[0] || '/';
@@ -372,9 +400,10 @@ export function securitySensorMiddleware(req: Request, res: Response, next: Next
   const fp = computeFingerprint(rawIp, rawUa);
 
   const isLocalAdminPath = EXEMPT_BLOCK_PATHS.has(pathname) && (rawIp === '127.0.0.1' || rawIp === '::1' || rawIp === '::ffff:127.0.0.1');
+  const isUiAsset = isFrontendAssetPath(pathname);
 
-  // 1. Check if this fingerprint is currently blocked as a recognized intruder
-  if (!isLocalAdminPath && pathname !== '/api/health' && isFingerprintBlocked(fp)) {
+  // 1. Check if this fingerprint is currently blocked as a recognized intruder (never white-screen frontend UI assets)
+  if (!isLocalAdminPath && !isUiAsset && pathname !== '/api/health' && isFingerprintBlocked(fp)) {
     recordSecurityEvent({
       source: 'server',
       severity: 'high',
