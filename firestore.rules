@@ -118,6 +118,42 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSecurityLog(data, logId) {
+      return data.keys().hasAll([
+          'ownerId', 'logId', 'source', 'severity', 'category', 'title',
+          'detail', 'path', 'method', 'maskedIp', 'fingerprint', 'userAgent',
+          'riskScore', 'repeatCount', 'blocked', 'detectedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'logId', 'source', 'severity', 'category', 'title',
+          'detail', 'path', 'method', 'maskedIp', 'fingerprint', 'userAgent',
+          'riskScore', 'repeatCount', 'blocked', 'detectedAt', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.logId)
+        && data.logId == logId
+        && data.source is string && data.source in ['server', 'client']
+        && data.severity is string && data.severity in ['low', 'medium', 'high', 'critical']
+        && data.category is string && data.category in [
+          'probe', 'traversal', 'sqli', 'xss', 'cmd_inject', 'scanner_agent',
+          'origin_spoof', 'rate_limit', 'auth_fail', 'ws_violation',
+          'malformed_probe', 'brute_force', 'locked_file', 'tamper'
+        ]
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.detail is string && data.detail.size() <= 300
+        && data.path is string && data.path.size() >= 1 && data.path.size() <= 160
+        && data.method is string && data.method.size() >= 1 && data.method.size() <= 16
+        && data.maskedIp is string && data.maskedIp.size() >= 1 && data.maskedIp.size() <= 64
+        && data.fingerprint is string && data.fingerprint.size() >= 1 && data.fingerprint.size() <= 64
+        && data.userAgent is string && data.userAgent.size() >= 1 && data.userAgent.size() <= 120
+        && data.riskScore is number && data.riskScore >= 0 && data.riskScore <= 100
+        && data.repeatCount is number && data.repeatCount >= 1 && data.repeatCount <= 100000
+        && data.blocked is bool
+        && data.detectedAt is string && data.detectedAt.size() >= 1 && data.detectedAt.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedOwner(userId);
       allow list: if false;
@@ -224,6 +260,23 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
 
         allow delete: if isValidId(userId) && isValidId(folderId) && isVerifiedOwner(userId) && hasValidParentWorkspace(userId);
+      }
+
+      // Immutable owner-only security sensor & intrusion audit logs
+      match /securityLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isVerifiedOwner(userId) && hasValidParentWorkspace(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(logId)
+          && isVerifiedOwner(userId)
+          && isValidSecurityLog(incoming(), logId)
+          && incoming().createdAt == request.time
+          && hasValidParentWorkspace(userId);
+
+        allow update: if false;
+
+        allow delete: if isValidId(userId) && isValidId(logId) && isVerifiedOwner(userId) && hasValidParentWorkspace(userId);
       }
     }
   }

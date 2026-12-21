@@ -9,40 +9,76 @@ import {
   Code2,
   FolderOpen,
   FolderPlus,
+  HardDrive,
+  Headphones,
   Menu,
+  Music2,
+  Pause,
+  Play,
   Plus,
   Radio,
   Search,
   Settings as SettingsIcon,
+  ShieldAlert,
   ShieldCheck,
+  Shuffle,
   Upload,
   User,
   X,
 } from 'lucide-react';
 import { auth, testConnection } from './firebase';
+import { MiniMusicBar, MusicStudioModal } from './components/BackgroundMusicPlayer';
 import { CodeStudioView } from './components/CodeStudioView';
 import { FileDropZone } from './components/FileDropZone';
 import { BrandMark, FileIconBadge } from './components/FileIconBadge';
 import { FilesView } from './components/FilesView';
+import { GoogleDriveModal, type DriveModalTab } from './components/GoogleDriveModal';
 import { ModalLayer } from './components/ModalLayer';
 import { MotivationQuoteCard } from './components/MotivationQuoteCard';
 import { OfflineIndicator, PWAInstallButton } from './components/PWABanner';
 import { SelectionActionBar } from './components/SelectionActionBar';
 import { SettingsView } from './components/SettingsView';
 import { SubjectsView } from './components/SubjectsView';
+import { useGoogleDriveAuth } from './hooks/useGoogleDrive';
+import { useMusicPlayer } from './hooks/useMusicPlayer';
 import { useWorkspaceSocket } from './hooks/useWorkspaceSocket';
 import {
+  clearSecurityLogsInCloud,
   deleteFileFromCloud,
   deleteFolderFromCloud,
   deleteSubjectFromCloud,
   loadOrSeedCloudWorkspace,
+  loadSecurityLogsFromCloud,
   signInWithGoogleCloud,
   signOutGoogleCloud,
   syncFileToCloud,
   syncFolderToCloud,
+  syncSecurityLogToCloud,
   syncSubjectToCloud,
   syncUserProfileToCloud,
 } from './utils/cloudSync';
+import {
+  clearLocalSecurityEvents,
+  fetchServerSecuritySnapshot,
+  getSensitiveCooldownRemainingSec,
+  loadLocalSecurityEvents,
+  mergeSecurityEvents,
+  recordPasswordFailure,
+  reportClientSecurityEvent,
+  requestClearServerSecurityEvents,
+  requestUnblockFingerprint,
+  resetPasswordFailures,
+  saveLocalSecurityEvents,
+  type SecurityEvent,
+  type SecurityOverview,
+  type SuspectProfile,
+} from './utils/securitySensor';
+import {
+  computeWorkspaceSignature,
+  getBackupSnapshotById,
+  isAutoBackupEnabled,
+  saveWorkspaceBackup,
+} from './utils/autoBackup';
 import {
   extractDroppedFiles,
   fetchFileBlob,
@@ -56,6 +92,7 @@ import {
   readUploadContent,
   sanitizeFileNameInput,
 } from './utils/fileHelpers';
+import { dataUrlOrTextToBlob } from './utils/googleDrive';
 import { isHtmlWebFile } from './utils/it111Portals';
 import {
   clearLocalWorkspaceKeys,
@@ -117,6 +154,14 @@ export default function App() {
   const [searchFocused, setSearchFocused] = useState<boolean>(false);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [modal, setModal] = useState<ModalState>(null);
+  const [musicStudioOpen, setMusicStudioOpen] = useState(false);
+  const [musicStudioTab, setMusicStudioTab] = useState<'radio' | 'spotify'>('radio');
+  const [driveModalState, setDriveModalState] = useState<{
+    open: boolean;
+    tab: DriveModalTab;
+    fileId: number | null;
+    folderName: string | null;
+  }>({ open: false, tab: 'import', fileId: null, folderName: null });
   const [selectedFileIds, setSelectedFileIds] = useState<number[]>([]);
   const [selectionOpen, setSelectionOpen] = useState<boolean>(false);
   const [toastMsg, setToastMsg] = useState<string>('');
@@ -126,6 +171,28 @@ export default function App() {
   const [isWindowDragging, setIsWindowDragging] = useState<boolean>(false);
   const [cloudUser, setCloudUser] = useState<FirebaseUser | null>(null);
   const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
+  const [securityEvents, setSecurityEvents] = useState<SecurityEvent[]>(() => loadLocalSecurityEvents());
+  const [securitySuspects, setSecuritySuspects] = useState<SuspectProfile[]>([]);
+  const [securityOverview, setSecurityOverview] = useState<SecurityOverview>({
+    shieldActive: true,
+    sensorsEnabled: [
+      'Path & sensitive-file probe sensor',
+      'SQLi / XSS / command-injection firewall',
+      'Repeat intruder fingerprint recognizer',
+      'Origin & OAuth CSRF guard',
+      'Rate-limit & WebSocket flood detector',
+      'Browser tamper & brute-force sensor',
+    ],
+    totalEvents: 0,
+    highCriticalCount: 0,
+    recognizedIntruders: 0,
+    activeBlocks: 0,
+    lastEventAt: null,
+  });
+  const [securityLoading, setSecurityLoading] = useState<boolean>(false);
+  const [securityBannerAlert, setSecurityBannerAlert] = useState<SecurityEvent | null>(null);
+  const [backupRefreshSignal, setBackupRefreshSignal] = useState<number>(0);
+  const lastBackupSigRef = useRef<string>('');
 
   const dbRef = useRef<IDBDatabase | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -232,6 +299,32 @@ export default function App() {
     }, 3000);
   }, []);
 
+  const musicPlayer = useMusicPlayer(showToast);
+
+  const driveAuth = useGoogleDriveAuth(
+    (fbUser) => {
+      cloudUserRef.current = fbUser;
+      setCloudUser(fbUser);
+    },
+    () => {
+      syncedUidRef.current = null;
+      cloudUserRef.current = null;
+      setCloudUser(null);
+    }
+  );
+
+  const openGoogleDrive = useCallback(
+    (opts: { tab?: DriveModalTab; fileId?: number | null; folderName?: string | null } = {}) => {
+      setDriveModalState({
+        open: true,
+        tab: opts.tab || 'import',
+        fileId: opts.fileId ?? null,
+        folderName: opts.folderName ?? null,
+      });
+    },
+    []
+  );
+
   const persistWorkspace = useCallback((nextData: WorkspaceData): Promise<void> => {
     persistToLocalStorage(nextData);
     const db = dbRef.current;
@@ -291,10 +384,111 @@ export default function App() {
     [persistWorkspace]
   );
 
+  const ingestSecurityEvent = useCallback((event: SecurityEvent, showBanner = true) => {
+    setSecurityEvents((prev) => {
+      const merged = mergeSecurityEvents([event], prev);
+      saveLocalSecurityEvents(merged);
+      return merged;
+    });
+    if (showBanner && (event.severity === 'high' || event.severity === 'critical')) {
+      setSecurityBannerAlert(event);
+    }
+    const uid = cloudUserRef.current?.uid;
+    if (uid && !event.cloudSynced) {
+      void syncSecurityLogToCloud(uid, event)
+        .then((ok) => {
+          if (!ok) return;
+          setSecurityEvents((prev) => {
+            const next = prev.map((item) =>
+              item.id === event.id ? { ...item, cloudSynced: true } : item
+            );
+            saveLocalSecurityEvents(next);
+            return next;
+          });
+        })
+        .catch(() => undefined);
+    }
+  }, []);
+
+  const triggerClientSensor = useCallback(
+    (input: {
+      category: 'brute_force' | 'locked_file' | 'tamper' | 'auth_fail';
+      severity: SecurityEvent['severity'];
+      title: string;
+      detail: string;
+      path?: string;
+      showBanner?: boolean;
+    }) => {
+      void reportClientSecurityEvent(input)
+        .then((ev) => ingestSecurityEvent(ev, input.showBanner !== false))
+        .catch(() => undefined);
+    },
+    [ingestSecurityEvent]
+  );
+
+  const refreshSecurityLogs = useCallback(async () => {
+    setSecurityLoading(true);
+    try {
+      const [serverSnap, cloudLogs] = await Promise.all([
+        fetchServerSecuritySnapshot(),
+        cloudUserRef.current
+          ? loadSecurityLogsFromCloud(cloudUserRef.current.uid).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      if (serverSnap) {
+        setSecurityOverview(serverSnap.overview);
+        setSecuritySuspects(serverSnap.suspects);
+      }
+      setSecurityEvents((prev) => {
+        const merged = mergeSecurityEvents(cloudLogs, serverSnap?.events || [], prev);
+        saveLocalSecurityEvents(merged);
+        return merged;
+      });
+    } finally {
+      setSecurityLoading(false);
+    }
+  }, []);
+
+  const handleUnblockFingerprint = useCallback(
+    async (fingerprint: string) => {
+      const ok = await requestUnblockFingerprint(fingerprint);
+      if (ok) {
+        showToast(`Unblocked fingerprint #${fingerprint}`);
+        await refreshSecurityLogs();
+      } else {
+        showToast('Could not unblock that fingerprint');
+      }
+    },
+    [refreshSecurityLogs, showToast]
+  );
+
+  const handleClearSecurityLogs = useCallback(async () => {
+    clearLocalSecurityEvents();
+    setSecurityEvents([]);
+    setSecurityBannerAlert(null);
+    await requestClearServerSecurityEvents();
+    if (cloudUserRef.current) {
+      await clearSecurityLogsInCloud(cloudUserRef.current.uid).catch(() => undefined);
+    }
+    await refreshSecurityLogs();
+    showToast('Security event log cleared');
+  }, [refreshSecurityLogs, showToast]);
+
+  const handleSocketSecurityAlert = useCallback(
+    (event: SecurityEvent) => {
+      ingestSecurityEvent(event, true);
+      if (event.severity === 'high' || event.severity === 'critical') {
+        showToast(`Security Alert: ${event.title}`);
+      }
+    },
+    [ingestSecurityEvent, showToast]
+  );
+
   const { wsConnected, wsUnavailable, onlineCount, publishActivity } = useWorkspaceSocket({
     userName: displayUserName,
     section,
     onRemoteActivity: handleRemoteActivity,
+    onSecurityAlert: handleSocketSecurityAlert,
   });
 
   useEffect(() => {
@@ -321,6 +515,17 @@ export default function App() {
         if (!stored || repaired || repairedLocalKeys > 0) {
           await writeWorkspaceToDb(db, merged);
           persistToLocalStorage(merged);
+          if (repairedLocalKeys > 0) {
+            triggerClientSensor({
+              category: 'tamper',
+              severity: 'medium',
+              title: 'Unexpected browser storage change repaired',
+              detail: `Detected and repaired ${repairedLocalKeys} corrupted local storage ${
+                repairedLocalKeys === 1 ? 'entry' : 'entries'
+              } on startup.`,
+              showBanner: false,
+            });
+          }
         }
       } catch (err) {
         if (cancelled) return;
@@ -392,6 +597,25 @@ export default function App() {
           return merged;
         });
         setCloudSyncing(false);
+        void refreshSecurityLogs().then(() => {
+          const unsynced = loadLocalSecurityEvents()
+            .filter((e) => !e.cloudSynced)
+            .slice(0, 10);
+          unsynced.forEach((ev) => {
+            void syncSecurityLogToCloud(cloudUser.uid, ev)
+              .then((ok) => {
+                if (!ok) return;
+                setSecurityEvents((prev) => {
+                  const next = prev.map((item) =>
+                    item.id === ev.id ? { ...item, cloudSynced: true } : item
+                  );
+                  saveLocalSecurityEvents(next);
+                  return next;
+                });
+              })
+              .catch(() => undefined);
+          });
+        });
       })
       .catch(() => {
         if (!cancelled) {
@@ -402,7 +626,104 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [cloudUser, dbReady, persistWorkspace, showToast]);
+  }, [cloudUser, dbReady, persistWorkspace, refreshSecurityLogs, showToast]);
+
+  useEffect(() => {
+    if (section === 'Settings' && settingsTab === 'security') {
+      void refreshSecurityLogs();
+    }
+  }, [section, settingsTab, refreshSecurityLogs]);
+
+  // Auto-backup on device shutdown, tab close, visibility hidden, and every 60s if changed
+  useEffect(() => {
+    if (!dbReady) return;
+    const performShutdownSave = () => {
+      if (!isAutoBackupEnabled()) return;
+      const meta = saveWorkspaceBackup(workspaceRef.current, 'shutdown');
+      if (meta) {
+        lastBackupSigRef.current = computeWorkspaceSignature(workspaceRef.current);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        performShutdownSave();
+      }
+    };
+
+    window.addEventListener('beforeunload', performShutdownSave);
+    window.addEventListener('pagehide', performShutdownSave);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    const intervalId = window.setInterval(() => {
+      if (!isAutoBackupEnabled()) return;
+      const sig = computeWorkspaceSignature(workspaceRef.current);
+      if (sig === lastBackupSigRef.current) return;
+      const meta = saveWorkspaceBackup(workspaceRef.current, 'auto');
+      if (meta) {
+        lastBackupSigRef.current = sig;
+        setBackupRefreshSignal((n) => n + 1);
+      }
+    }, 60_000);
+
+    return () => {
+      window.removeEventListener('beforeunload', performShutdownSave);
+      window.removeEventListener('pagehide', performShutdownSave);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
+    };
+  }, [dbReady]);
+
+  const handleSaveBackupNow = useCallback(() => {
+    const meta = saveWorkspaceBackup(workspaceRef.current, 'manual');
+    if (meta) {
+      lastBackupSigRef.current = computeWorkspaceSignature(workspaceRef.current);
+      setBackupRefreshSignal((n) => n + 1);
+      showToast(`Backup saved (${meta.fileCount} files)`);
+    } else {
+      showToast('Could not save backup in this browser.');
+    }
+  }, [showToast]);
+
+  const handleRestoreBackupSnapshot = useCallback(
+    (snapshotId: string) => {
+      const snap = getBackupSnapshotById(snapshotId);
+      if (!snap) {
+        showToast('Backup snapshot not found.');
+        return;
+      }
+      setModal({
+        type: 'confirm',
+        title: 'Restore recovery snapshot?',
+        message: `Restore ${snap.fileCount} files saved on ${new Date(
+          snap.savedAt
+        ).toLocaleString()}? Locked built-in files and oversized existing media content will remain preserved.`,
+        confirmLabel: 'Restore backup',
+        onConfirm: () => {
+          const liveById = new Map(workspaceRef.current.files.map((f) => [f.id, f]));
+          const restoredFiles = Array.isArray(snap.workspace.files)
+            ? snap.workspace.files.map((f) => {
+                const live = liveById.get(f.id);
+                if (live && !f.content && live.content) {
+                  return { ...f, content: live.content };
+                }
+                return f;
+              })
+            : workspaceRef.current.files;
+          const { data: merged } = sanitizeWorkspaceData({
+            ...workspaceRef.current,
+            ...snap.workspace,
+            files: restoredFiles,
+          });
+          setWorkspace(merged);
+          persistWorkspace(merged);
+          setModal(null);
+          showToast('Recovery snapshot restored.');
+        },
+      });
+    },
+    [persistWorkspace, showToast]
+  );
 
   const handleGoogleSignIn = useCallback(async (): Promise<string | null> => {
     try {
@@ -650,11 +971,29 @@ export default function App() {
   const handleVerifySensitive = async (password: string): Promise<string | null> => {
     const account = getLocalAccount();
     if (!account) return null;
+    const cooldown = getSensitiveCooldownRemainingSec();
+    if (cooldown > 0) {
+      return `Too many failed attempts. Wait ${cooldown}s before trying again.`;
+    }
     try {
       const digest = await passwordDigest(password, account.salt);
       if (digest !== account.digest) {
-        return 'Password not accepted.';
+        const result = recordPasswordFailure();
+        triggerClientSensor({
+          category: result.escalated ? 'brute_force' : 'auth_fail',
+          severity: result.escalated ? 'high' : 'medium',
+          title: result.escalated
+            ? 'Repeated password attack blocked'
+            : 'Failed password verification',
+          detail: result.escalated
+            ? `${result.streak} consecutive wrong passwords entered. Sensitive actions locked for ${result.cooldownSec}s.`
+            : `Wrong local password attempt (#${result.streak}) during sensitive verification.`,
+        });
+        return result.escalated
+          ? `Too many failed attempts. Locked for ${result.cooldownSec} seconds.`
+          : 'Password not accepted.';
       }
+      resetPasswordFailures();
       const action = pendingSensitiveRef.current;
       pendingSensitiveRef.current = null;
       setModal(null);
@@ -1386,6 +1725,13 @@ export default function App() {
     const target = workspaceRef.current.files.find((x) => x.id === id);
     if (target?.isReadOnly) {
       setModal(null);
+      triggerClientSensor({
+        category: 'locked_file',
+        severity: 'medium',
+        title: 'Blocked edit on protected built-in file',
+        detail: `Attempted to rename locked file "${target.file_name}".`,
+        showBanner: false,
+      });
       showToast(`"${target.file_name}" is a locked built-in file and cannot be renamed or changed.`);
       return;
     }
@@ -1444,6 +1790,13 @@ export default function App() {
   const handleDeleteFile = (id: number) => {
     const f = workspaceRef.current.files.find((x) => x.id === id);
     if (f && f.isBuiltIn) {
+      triggerClientSensor({
+        category: 'locked_file',
+        severity: 'medium',
+        title: 'Blocked deletion of protected built-in file',
+        detail: `Attempted to delete locked file "${f.file_name}".`,
+        showBanner: false,
+      });
       showToast(`"${f.file_name}" is locked and cannot be deleted.`);
       return;
     }
@@ -1503,6 +1856,13 @@ export default function App() {
     const deletable = targets.filter((f) => !f.isBuiltIn);
     const lockedFiles = targets.filter((f) => f.isBuiltIn);
     if (deletable.length === 0) {
+      triggerClientSensor({
+        category: 'locked_file',
+        severity: 'medium',
+        title: 'Blocked bulk delete of protected files',
+        detail: `Attempted to delete ${lockedFiles.length} locked built-in file(s).`,
+        showBanner: false,
+      });
       showToast('Locked files cannot be deleted.');
       return;
     }
@@ -2576,6 +2936,47 @@ export default function App() {
         </div>
       </header>
 
+      {securityBannerAlert && (
+        <div
+          role="alert"
+          className="sticky top-[68px] z-30 border-b-2 border-red-700/50 bg-red-600/15 px-4 py-2.5 text-xs backdrop-blur-sm dark:border-red-500/50 dark:bg-[#2a1416]/95"
+        >
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2 text-red-900 dark:text-red-200">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-red-700 dark:text-red-400" />
+              <span className="font-semibold">
+                Security alert ({securityBannerAlert.severity.toUpperCase()}):
+              </span>
+              <span className="truncate">{securityBannerAlert.title}</span>
+              <span className="hidden font-mono text-[11px] opacity-80 sm:inline">
+                · ID #{securityBannerAlert.fingerprint} ({securityBannerAlert.repeatCount}x)
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSecurityBannerAlert(null);
+                  setSettingsTab('security');
+                  navigate('Settings');
+                }}
+                className="rounded border border-red-800/40 bg-red-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-800"
+              >
+                Inspect log
+              </button>
+              <button
+                type="button"
+                onClick={() => setSecurityBannerAlert(null)}
+                aria-label="Dismiss security alert"
+                className="rounded p-1 text-red-900 hover:bg-red-700/15 dark:text-red-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Slide-out Navigation Drawer */}
       {menuOpen && (
         <div
@@ -2670,7 +3071,7 @@ export default function App() {
 
             <div className="ios-line mt-4 space-y-1 border-t pt-3">
               <div className="px-3 py-1 font-mono text-[11px] font-medium text-[#575147] dark:text-[#a39d91]">
-                Account &amp; Credits
+                Account
               </div>
               <button
                 type="button"
@@ -2698,6 +3099,17 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
+                  openGoogleDrive({ tab: 'import' });
+                }}
+                className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold text-[#2d2923] transition hover:bg-[#e8e0cf] dark:text-[#d7d2c7] dark:hover:bg-[#1f2228]"
+              >
+                <HardDrive className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+                <span>Google Drive</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
                   setModal({ type: 'credits' });
                 }}
                 className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-semibold text-[#2d2923] transition hover:bg-[#e8e0cf] dark:text-[#d7d2c7] dark:hover:bg-[#1f2228]"
@@ -2705,6 +3117,123 @@ export default function App() {
                 <Award className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
                 <span>Credits</span>
               </button>
+            </div>
+
+            <div className="ios-line mt-4 space-y-2 border-t pt-3">
+              <div className="flex items-center justify-between px-3">
+                <span className="font-mono text-[11px] font-medium text-[#575147] dark:text-[#a39d91]">
+                  Music
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setMusicStudioTab('radio');
+                    setMusicStudioOpen(true);
+                  }}
+                  className="font-mono text-[10px] font-semibold text-[#8f5b06] hover:underline dark:text-[#eab347]"
+                >
+                  Open Studio
+                </button>
+              </div>
+
+              <div className="rounded-md border border-[#23201b]/20 bg-[#efe9da] p-2.5 dark:border-[#2c3038] dark:bg-[#111317]">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void musicPlayer.togglePlay()}
+                    aria-label={musicPlayer.isPlaying ? 'Pause background music' : 'Play background music'}
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-md border-[1.5px] border-[#181715] bg-[#eab347] text-[#141311] shadow-[1.5px_1.5px_0_#181715] transition hover:bg-[#f4c96b]"
+                  >
+                    {musicPlayer.isPlaying ? (
+                      <Pause className="h-3.5 w-3.5" />
+                    ) : (
+                      <Play className="ml-0.5 h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-bold text-[#181715] dark:text-[#f0ece2]">
+                      {musicPlayer.currentTrack.title}
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-[#575147] dark:text-[#a39d91]">
+                      {musicPlayer.isPlaying
+                        ? 'Playing relaxing radio'
+                        : musicPlayer.waitingForGesture
+                        ? 'Auto-play armed'
+                        : 'Paused'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => musicPlayer.nextTrack()}
+                    title="Shuffle next track"
+                    aria-label="Shuffle next track"
+                    className="rounded-md p-1.5 text-[#575147] transition hover:bg-[#e2dac9] hover:text-[#181715] dark:text-[#a39d91] dark:hover:bg-[#23272f] dark:hover:text-[#f0ece2]"
+                  >
+                    <Shuffle className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {musicPlayer.spotifyConnected ? (
+                  <div className="mt-2 flex items-center gap-1.5 border-t border-[#23201b]/10 pt-2 dark:border-[#2c3038]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setMusicStudioTab('spotify');
+                        setMusicStudioOpen(true);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-[#1db954]/15 px-2.5 py-1.5 text-left text-[11px] font-semibold text-[#136f34] transition hover:bg-[#1db954]/25 dark:text-[#4ade80]"
+                    >
+                      <Music2 className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">
+                        {musicPlayer.spotifyProfile?.display_name || 'Spotify'} · Shuffle
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void musicPlayer.disconnectSpotify()}
+                      className="rounded-md px-2 py-1.5 font-mono text-[10px] font-semibold text-[#575147] transition hover:bg-[#e2dac9] hover:text-[#181715] dark:text-[#a39d91] dark:hover:bg-[#23272f] dark:hover:text-[#f0ece2]"
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-2 flex items-center gap-1.5 border-t border-[#23201b]/10 pt-2 dark:border-[#2c3038]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (musicPlayer.spotifyConfigured) {
+                          void musicPlayer.connectSpotify();
+                        } else {
+                          setMenuOpen(false);
+                          setMusicStudioTab('spotify');
+                          setMusicStudioOpen(true);
+                        }
+                      }}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-md border-[1.5px] border-[#181715] bg-[#1db954] px-2.5 py-1.5 text-[11px] font-bold text-[#0b1f12] shadow-[1.5px_1.5px_0_#181715] transition hover:brightness-105"
+                    >
+                      <Music2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {musicPlayer.spotifyConnecting ? 'Connecting...' : 'Connect Spotify'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setMusicStudioTab('spotify');
+                        setMusicStudioOpen(true);
+                      }}
+                      title="Open 10-artist shuffle lounge"
+                      aria-label="Open 10-artist shuffle lounge"
+                      className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-md border border-[#23201b]/25 text-[#454038] transition hover:bg-[#e2dac9] dark:border-[#323640] dark:text-[#c7c1b6] dark:hover:bg-[#23272f]"
+                    >
+                      <Headphones className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="ios-line mt-auto space-y-2 border-t pt-3">
@@ -2733,8 +3262,8 @@ export default function App() {
               <h1 className="mt-3 font-display text-4xl font-extrabold tracking-tight text-[#181715] dark:text-[#f2eee4] md:text-5xl">
                 {greeting}, <span className="text-[#8f5b06] dark:text-[#eab347]">{workspace.user.first_name || 'Student'}</span>
               </h1>
-              <p className="mx-auto mt-3 max-w-2xl text-sm text-[#575147] dark:text-[#a39d91] md:text-base">
-                Retro-modern coursework vault, live web portals, and code studio built for students.
+              <p className="mx-auto mt-2.5 max-w-xl text-sm text-[#575147] dark:text-[#a39d91]">
+                Coursework files, web previews, and code studio.
               </p>
 
               <div className="mt-7 flex flex-wrap justify-center gap-3">
@@ -2958,6 +3487,9 @@ export default function App() {
             onRenameFolder={(id) => setModal({ type: 'rename-folder', id })}
             onDeleteFolder={handleDeleteFolder}
             onDownloadFolderZip={(name) => void handleDownloadFolderZip(name)}
+            onOpenGoogleDrive={(folderName) =>
+              openGoogleDrive({ tab: folderName ? 'export' : 'import', folderName })
+            }
             onOpenCreateFile={(folder) =>
               setModal({ type: 'file', folder: folder || 'Personal workspace' })
             }
@@ -3096,6 +3628,7 @@ export default function App() {
             }}
             onExportData={handleExportData}
             onImportBackup={handleImportBackup}
+            onOpenGoogleDrive={(tab) => openGoogleDrive({ tab })}
             onConnectGoogleCloud={async () => {
               const err = await handleGoogleSignIn();
               if (err) showToast(err);
@@ -3117,11 +3650,21 @@ export default function App() {
               void handleUploadFiles(picked, `Imported (${platform})`);
             }}
             onToast={showToast}
+            securityOverview={securityOverview}
+            securityEvents={securityEvents}
+            securitySuspects={securitySuspects}
+            securityLoading={securityLoading}
+            onRefreshSecurity={refreshSecurityLogs}
+            onUnblockFingerprint={handleUnblockFingerprint}
+            onClearSecurityLogs={handleClearSecurityLogs}
+            backupRefreshSignal={backupRefreshSignal}
+            onSaveBackupNow={handleSaveBackupNow}
+            onRestoreBackupSnapshot={handleRestoreBackupSnapshot}
           />
         )}
 
-        <footer className="ios-line mt-12 border-t pb-6 pt-5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
-          Studyspace · File Code Manager {APP_VERSION_LABEL} · Built for students · Open Menu → Credits to view team contributions
+        <footer className="ios-line mt-12 border-t pb-20 pt-5 font-mono text-[11px] text-[#575147] dark:text-[#a39d91]">
+          Studyspace {APP_VERSION_LABEL}
         </footer>
       </main>
 
@@ -3156,10 +3699,26 @@ export default function App() {
 
       <OfflineIndicator />
 
+      <MiniMusicBar
+        player={musicPlayer}
+        selectionMode={selectionMode}
+        onOpenStudio={(tab = 'radio') => {
+          setMusicStudioTab(tab);
+          setMusicStudioOpen(true);
+        }}
+      />
+
+      <MusicStudioModal
+        open={musicStudioOpen}
+        initialTab={musicStudioTab}
+        player={musicPlayer}
+        onClose={() => setMusicStudioOpen(false)}
+      />
+
       {toastMsg && (
         <div
-          className={`ios-card fixed right-6 z-50 flex items-center gap-2 px-4 py-2.5 text-sm font-semibold ${
-            selectionMode ? 'bottom-28 sm:bottom-24' : 'bottom-6'
+          className={`ios-card fixed right-4 z-50 flex items-center gap-2 px-4 py-2.5 text-sm font-semibold sm:right-6 ${
+            selectionMode ? 'bottom-32 sm:bottom-28' : 'bottom-20'
           }`}
         >
           <Check className="h-4 w-4 text-[#8f5b06] dark:text-[#eab347]" />
@@ -3206,6 +3765,9 @@ export default function App() {
         onSaveToFolder={() => {
           void handleSaveToFolder();
         }}
+        onSaveToGoogleDrive={() => {
+          openGoogleDrive({ tab: 'export', fileId: activeFileId });
+        }}
         onVerifySensitive={handleVerifySensitive}
         onCancelSensitive={() => {
           pendingSensitiveRef.current = null;
@@ -3229,6 +3791,64 @@ export default function App() {
         activeFileIsReadOnly={Boolean(
           workspace.files.find((f) => f.id === activeFileId)?.isReadOnly
         )}
+      />
+
+      <GoogleDriveModal
+        open={driveModalState.open}
+        initialTab={driveModalState.tab}
+        initialFileId={driveModalState.fileId}
+        initialFolderName={driveModalState.folderName}
+        driveAuth={driveAuth}
+        files={workspace.files}
+        folderNames={Array.from(
+          new Set([
+            'Personal workspace',
+            ...workspace.subjects.map((s) => s.subject_name),
+            'Done projects',
+            ...workspace.folders.map((f) => f.name),
+            'Secret folder',
+          ])
+        )}
+        buildBackupBlob={() => {
+          const current = workspaceRef.current;
+          const json = JSON.stringify(
+            {
+              profile: current.user,
+              subjects: current.subjects,
+              folders: current.folders,
+              files: current.files,
+              activity: current.activity,
+            },
+            null,
+            2
+          );
+          return new Blob([json], { type: 'application/json' });
+        }}
+        buildFolderZipBlob={async (folderName) => {
+          const items = workspaceRef.current.files.filter(
+            (f) => (f.subject || 'Personal workspace') === folderName
+          );
+          const zip = new JSZip();
+          for (const f of items) {
+            const blob = f.assetUrl
+              ? await fetchFileBlob(f)
+              : dataUrlOrTextToBlob(f.content || '', f.mime_type || 'text/plain');
+            zip.file(f.file_name, blob);
+          }
+          const zipBlob = await zip.generateAsync({ type: 'blob' });
+          const safe = folderName.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'workspace';
+          return { name: `${safe}.zip`, blob: zipBlob };
+        }}
+        buildWorkspaceFileBlob={async (file) => {
+          if (file.assetUrl) return await fetchFileBlob(file);
+          return dataUrlOrTextToBlob(file.content || '', file.mime_type || 'text/plain');
+        }}
+        onImportFiles={async (picked, dest) => {
+          await handleUploadFiles(picked, dest);
+        }}
+        onRestoreBackup={handleImportBackup}
+        onClose={() => setDriveModalState((prev) => ({ ...prev, open: false }))}
+        onToast={showToast}
       />
     </div>
   );

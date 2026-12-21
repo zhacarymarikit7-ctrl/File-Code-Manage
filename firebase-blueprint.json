@@ -223,6 +223,126 @@
         }
       },
       "required": ["ownerId", "folderId", "name", "createdAt", "updatedAt"]
+    },
+    "SecurityLogDoc": {
+      "title": "SecurityLogDoc",
+      "description": "Immutable owner-only intrusion and security sensor event stored in Google Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "logId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["server", "client"],
+          "maxLength": 16
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"],
+          "maxLength": 16
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "probe",
+            "traversal",
+            "sqli",
+            "xss",
+            "cmd_inject",
+            "scanner_agent",
+            "origin_spoof",
+            "rate_limit",
+            "auth_fail",
+            "ws_violation",
+            "malformed_probe",
+            "brute_force",
+            "locked_file",
+            "tamper"
+          ],
+          "maxLength": 32
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "maskedIp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "userAgent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "riskScore": {
+          "type": "number"
+        },
+        "repeatCount": {
+          "type": "number"
+        },
+        "blocked": {
+          "type": "boolean"
+        },
+        "detectedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "logId",
+        "source",
+        "severity",
+        "category",
+        "title",
+        "detail",
+        "path",
+        "method",
+        "maskedIp",
+        "fingerprint",
+        "userAgent",
+        "riskScore",
+        "repeatCount",
+        "blocked",
+        "detectedAt",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -241,6 +361,10 @@
     "/users/{userId}/folders/{folderId}": {
       "schema": { "$ref": "#/entities/FolderDoc" },
       "description": "Custom folders owned by the user."
+    },
+    "/users/{userId}/securityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SecurityLogDoc" },
+      "description": "Immutable owner-only intrusion detection and security sensor event log."
     }
   }
 }

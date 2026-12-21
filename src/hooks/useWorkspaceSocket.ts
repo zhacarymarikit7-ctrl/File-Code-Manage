@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SecurityEvent } from '../utils/securitySensor';
 
 export interface WsPeer {
   id: string;
@@ -19,12 +20,14 @@ interface UseWorkspaceSocketOptions {
   userName: string;
   section: string;
   onRemoteActivity?: (entry: WsActivityBroadcast) => void;
+  onSecurityAlert?: (event: SecurityEvent) => void;
 }
 
 export function useWorkspaceSocket({
   userName,
   section,
   onRemoteActivity,
+  onSecurityAlert,
 }: UseWorkspaceSocketOptions) {
   const [connected, setConnected] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
@@ -36,6 +39,8 @@ export function useWorkspaceSocket({
   const heartbeatTimerRef = useRef<number | null>(null);
   const onRemoteActivityRef = useRef(onRemoteActivity);
   onRemoteActivityRef.current = onRemoteActivity;
+  const onSecurityAlertRef = useRef(onSecurityAlert);
+  onSecurityAlertRef.current = onSecurityAlert;
   const userNameRef = useRef(userName);
   userNameRef.current = userName;
   const sectionRef = useRef(section);
@@ -117,6 +122,7 @@ export function useWorkspaceSocket({
               onlineCount?: number;
               peers?: WsPeer[];
               activity?: WsActivityBroadcast;
+              securityEvent?: SecurityEvent;
             };
             if (msg.type === 'presence:state') {
               if (typeof msg.onlineCount === 'number') {
@@ -127,6 +133,8 @@ export function useWorkspaceSocket({
               }
             } else if (msg.type === 'activity:broadcast' && msg.activity) {
               onRemoteActivityRef.current?.(msg.activity);
+            } else if (msg.type === 'security:alert' && msg.securityEvent) {
+              onSecurityAlertRef.current?.(msg.securityEvent);
             }
           } catch {
             // Ignore unparseable messages

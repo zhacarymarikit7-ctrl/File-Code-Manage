@@ -19,10 +19,14 @@ import {
   User,
 } from 'lucide-react';
 import { FileIconBadge } from './FileIconBadge';
+import { AutoBackupPanel } from './AutoBackupPanel';
+import { SecurityShieldPanel } from './SecurityShieldPanel';
+import { SystemHealthPanel } from './SystemHealthPanel';
 import { useLongPressList } from '../hooks/useLongPress';
 import { APP_VERSION_LABEL } from '../utils/appVersion';
 import { fmtSize, MAX_WORKSPACE_BYTES, timeAgo } from '../utils/fileHelpers';
 import { getSeasonLabel, resolveSeasonalTheme, SEASONAL_THEMES } from '../utils/seasonalThemes';
+import type { SecurityEvent, SecurityOverview, SuspectProfile } from '../utils/securitySensor';
 import type {
   ActivityEntry,
   DeviceConnection,
@@ -56,6 +60,7 @@ interface SettingsViewProps {
   onRequestPersistentStorage: () => void;
   onExportData: () => void;
   onImportBackup: (file: File) => Promise<void>;
+  onOpenGoogleDrive?: (tab: 'import' | 'export') => void;
   onConnectGoogleCloud: () => Promise<void>;
   onDisconnectGoogleCloud: () => Promise<void>;
   onConfirmDeleteAccount: () => void;
@@ -68,6 +73,16 @@ interface SettingsViewProps {
   onConnectDevice: (device: DeviceConnection) => void;
   onImportDeviceFiles: (files: File[], platform: 'android' | 'windows') => void;
   onToast: (msg: string) => void;
+  securityOverview: SecurityOverview;
+  securityEvents: SecurityEvent[];
+  securitySuspects: SuspectProfile[];
+  securityLoading: boolean;
+  onRefreshSecurity: () => void | Promise<void>;
+  onUnblockFingerprint: (fingerprint: string) => void | Promise<void>;
+  onClearSecurityLogs: () => void | Promise<void>;
+  backupRefreshSignal: number;
+  onSaveBackupNow: () => void;
+  onRestoreBackupSnapshot: (snapshotId: string) => void;
 }
 
 export function SettingsView({
@@ -94,6 +109,7 @@ export function SettingsView({
   onRequestPersistentStorage,
   onExportData,
   onImportBackup,
+  onOpenGoogleDrive,
   onConnectGoogleCloud,
   onDisconnectGoogleCloud,
   onConfirmDeleteAccount,
@@ -106,6 +122,16 @@ export function SettingsView({
   onConnectDevice,
   onImportDeviceFiles,
   onToast,
+  securityOverview,
+  securityEvents,
+  securitySuspects,
+  securityLoading,
+  onRefreshSecurity,
+  onUnblockFingerprint,
+  onClearSecurityLogs,
+  backupRefreshSignal,
+  onSaveBackupNow,
+  onRestoreBackupSnapshot,
 }: SettingsViewProps) {
   const { pressingId, bind: bindLongPress } = useLongPressList<number>(
     selectionMode ? undefined : onFileQuickActions
@@ -212,12 +238,12 @@ export function SettingsView({
             ? 'Privacy & Information'
             : 'Website Settings'}
         </h1>
-        <p className="mt-1.5 text-sm text-[#575147] dark:text-[#a39d91]">
+        <p className="mt-1 text-sm text-[#575147] dark:text-[#a39d91]">
           {activeTab === 'account'
-            ? 'Your profile appears first. Scroll down or choose a setting below to customize your website workspace.'
+            ? 'Manage your profile and workspace.'
             : activeTab === 'privacy'
-            ? 'Edit your account details here and manage website privacy. Your first and last name are locked.'
-            : 'Manage this website’s appearance, seasonal themes, browser storage, security, and device import tools.'}
+            ? 'Account details and privacy. Name is locked.'
+            : 'Themes, storage, security, and devices.'}
         </p>
       </div>
 
@@ -778,6 +804,16 @@ export function SettingsView({
                       }}
                     />
                   </label>
+                  {onOpenGoogleDrive && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenGoogleDrive('export')}
+                      className="retro-btn-amber px-3.5 py-2 text-xs"
+                    >
+                      <HardDrive className="h-3.5 w-3.5" />
+                      <span>Google Drive (Save / Import)</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={onConfirmDeleteAccount}
@@ -899,6 +935,7 @@ export function SettingsView({
           )}
 
           {activeTab === 'storage' && (
+            <div className="space-y-5">
             <div className="ios-card p-6">
               <h2 className="font-display text-xl font-bold text-[#181715] dark:text-[#f0ece2]">
                 Storage management
@@ -998,7 +1035,35 @@ export function SettingsView({
                     }}
                   />
                 </label>
+                {onOpenGoogleDrive && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenGoogleDrive('export')}
+                      className="retro-btn-amber px-3.5 py-2 text-xs"
+                    >
+                      <HardDrive className="h-3.5 w-3.5" />
+                      <span>Save backup to Drive</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenGoogleDrive('import')}
+                      className="retro-btn-secondary px-3.5 py-2 text-xs"
+                    >
+                      <HardDrive className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+                      <span>Import from Drive</span>
+                    </button>
+                  </>
+                )}
               </div>
+            </div>
+
+            <AutoBackupPanel
+              refreshSignal={backupRefreshSignal}
+              onSaveNow={onSaveBackupNow}
+              onRestoreSnapshot={onRestoreBackupSnapshot}
+              onToast={onToast}
+            />
             </div>
           )}
 
@@ -1042,12 +1107,26 @@ export function SettingsView({
 
           {activeTab === 'security' && (
             <div className="space-y-5">
+              <SecurityShieldPanel
+                overview={securityOverview}
+                events={securityEvents}
+                suspects={securitySuspects}
+                cloudUserEmail={cloudUserEmail}
+                loading={securityLoading}
+                onRefresh={onRefreshSecurity}
+                onUnblock={onUnblockFingerprint}
+                onClearLogs={onClearSecurityLogs}
+                onConnectGoogleCloud={onConnectGoogleCloud}
+              />
+
+              <SystemHealthPanel onToast={onToast} />
+
               <div className="ios-card space-y-4 p-6">
                 <h2 className="font-display text-xl font-bold text-[#181715] dark:text-[#f0ece2]">
                   Website security
                 </h2>
-                <p className="text-xs leading-6 text-[#575147] dark:text-[#a39d91]">
-                  Your name is locked against edits, and account details can only be updated inside Privacy &amp; Information. Built-in IT111 files are protected from deletion, and built-in IT112 activities are locked read-only so they cannot be deleted, renamed, or edited. Secret folder access requires your local password whenever a local account is configured.
+                <p className="text-xs leading-5 text-[#575147] dark:text-[#a39d91]">
+                  Name is locked, IT111/IT112 built-in files are protected, and the Secret folder uses your local password.
                 </p>
                 <div className="flex flex-wrap gap-2 pt-2">
                   <button
@@ -1078,7 +1157,7 @@ export function SettingsView({
                   <div className="ios-line flex flex-wrap justify-between gap-2 border-b pb-2">
                     <dt className="text-[#575147] dark:text-[#a39d91]">Platform</dt>
                     <dd className="font-medium text-[#181715] dark:text-[#f0ece2]">
-                      Website (runs in your browser — no app install needed)
+                      Website
                     </dd>
                   </div>
                   <div className="ios-line flex flex-wrap justify-between gap-2 border-b pb-2">

@@ -8,7 +8,56 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { transform as esbuildTransform } from 'esbuild';
+import cookieParser from 'cookie-parser';
 import { WebSocketServer, WebSocket } from 'ws';
+import {
+  SESSION_COOKIE_NAME,
+  SPOTIFY_API_BASE,
+  SPOTIFY_AUTHORIZE_URL,
+  SPOTIFY_SCOPES,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteSpotifySession,
+  exchangeSpotifyCode,
+  fetchArtistAlbumsFromSpotify,
+  fetchSpotifyAlbumTracks,
+  fetchSpotifyProfile,
+  fetchSpotifySavedTracks,
+  getRedirectUri,
+  getSpotifyCredentials,
+  getSpotifySession,
+  getValidSpotifyAccessToken,
+  isAllowedOAuthMutationOrigin,
+  isSpotifyConfigured,
+  renderOAuthCallbackHtml,
+  saveSpotifySession,
+  searchSpotifyTracks,
+} from './server/spotifyOAuth.ts';
+import {
+  fetchPublicAlbumTracks,
+  fetchPublicArtistAlbums,
+  searchPublicSongs,
+} from './server/musicCatalogApi.ts';
+import {
+  clearSecurityEvents,
+  getIncomingIp,
+  getSecurityOverview,
+  getSecuritySnapshot,
+  recordSecurityEvent,
+  securitySensorMiddleware,
+  setSecurityAlertListener,
+  unblockFingerprint,
+  type SecurityCategory,
+  type SecurityEvent,
+  type SecuritySeverity,
+} from './server/securitySensor.ts';
+import {
+  getAutoHealReport,
+  recordRecoveredError,
+  runAutoHealSweep,
+  startAutoHealer,
+} from './server/autoHealer.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -24,13 +73,13 @@ const WS_MSG_WINDOW_MS = 10_000;
 const WS_HEARTBEAT_MS = 30_000;
 
 process.on('unhandledRejection', (reason) => {
-  console.error(
-    'Recovered from unhandled promise rejection:',
-    reason instanceof Error ? reason.message : String(reason)
-  );
+  const msg = reason instanceof Error ? reason.message : String(reason);
+  recordRecoveredError('unhandledRejection', msg);
+  console.error('Recovered from unhandled promise rejection:', msg);
 });
 
 process.on('uncaughtException', (err) => {
+  recordRecoveredError('uncaughtException', err.message);
   console.error('Recovered from uncaught exception:', err.message);
 });
 
@@ -51,7 +100,7 @@ interface WsPresenceClient {
 }
 
 interface WsBroadcastEvent {
-  type: 'presence:state' | 'activity:broadcast' | 'workspace:ping';
+  type: 'presence:state' | 'activity:broadcast' | 'workspace:ping' | 'security:alert';
   clientId?: string;
   onlineCount?: number;
   peers?: WsPresenceClient[];
@@ -62,6 +111,7 @@ interface WsBroadcastEvent {
     timestamp: string;
     actor: string;
   };
+  securityEvent?: SecurityEvent;
   timestamp: string;
 }
 
@@ -131,6 +181,17 @@ function createRateLimiter(windowMs: number, max: number) {
     }
     if (existing.count >= max) {
       const retrySec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+      recordSecurityEvent({
+        source: 'server',
+        severity: 'medium',
+        category: 'rate_limit',
+        title: 'Request flood rate-limited',
+        detail: `Exceeded ${max} requests per ${Math.round(windowMs / 1000)}s window on ${req.path}.`,
+        path: req.path,
+        method: req.method,
+        rawIp: key,
+        rawUserAgent: String(req.headers['user-agent'] || ''),
+      });
       res.setHeader('Retry-After', String(retrySec));
       res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
       return;
@@ -239,10 +300,13 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '256kb' }));
+  app.use(cookieParser());
 
   // Security headers (compatible with iframe preview and Google sign-in popups)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
@@ -253,18 +317,636 @@ async function startServer() {
     res.status(200).json({ ok: true });
   });
 
+  // Real-time intrusion sensor & repeat offender firewall
+  app.use(securitySensorMiddleware);
+
   const apiLimiter = createRateLimiter(60_000, 60);
   const compileLimiter = createRateLimiter(60_000, 20);
+  const reportLimiter = createRateLimiter(60_000, 25);
   let activeRuns = 0;
+  let lastRunStartedAt = 0;
 
   app.use('/api', apiLimiter, (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
       if (!isAllowedOrigin(req.headers)) {
+        recordSecurityEvent({
+          source: 'server',
+          severity: 'high',
+          category: 'origin_spoof',
+          title: 'Cross-origin write attempt blocked',
+          detail: `Blocked ${req.method} ${req.path} from unauthorized Origin header.`,
+          path: req.path,
+          method: req.method,
+          rawIp: getIncomingIp(req),
+          rawUserAgent: String(req.headers['user-agent'] || ''),
+        });
         res.status(403).json({ error: 'Cross-origin request blocked.' });
         return;
       }
     }
     next();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Security Shield, Intrusion Sensor & Cloud Log Bridge Routes
+  // ---------------------------------------------------------------------------
+  app.get('/api/security/status', (_req, res) => {
+    res.json(getSecurityOverview());
+  });
+
+  app.get('/api/security/events', (_req, res) => {
+    res.json(getSecuritySnapshot());
+  });
+
+  app.post('/api/security/report', reportLimiter, (req, res) => {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ error: 'Invalid security report payload.' });
+      return;
+    }
+    const body = req.body as {
+      category?: unknown;
+      severity?: unknown;
+      title?: unknown;
+      detail?: unknown;
+      path?: unknown;
+      fingerprint?: unknown;
+    };
+    const allowedCategories: SecurityCategory[] = [
+      'brute_force',
+      'locked_file',
+      'tamper',
+      'auth_fail',
+    ];
+    const allowedSeverities: SecuritySeverity[] = ['low', 'medium', 'high', 'critical'];
+    const category =
+      typeof body.category === 'string' && allowedCategories.includes(body.category as SecurityCategory)
+        ? (body.category as SecurityCategory)
+        : 'tamper';
+    const severity =
+      typeof body.severity === 'string' && allowedSeverities.includes(body.severity as SecuritySeverity)
+        ? (body.severity as SecuritySeverity)
+        : 'medium';
+    const title = sanitizeText(body.title, 100) || 'Browser security alert';
+    const detail = sanitizeText(body.detail, 240) || 'Client-side security sensor reported an event.';
+    const reportedPath = sanitizeText(body.path, 120) || '/workspace';
+    const fingerprintOverride =
+      typeof body.fingerprint === 'string' && /^[a-f0-9]{12,24}$/.test(body.fingerprint)
+        ? body.fingerprint
+        : undefined;
+
+    const event = recordSecurityEvent({
+      source: 'client',
+      severity,
+      category,
+      title,
+      detail,
+      path: reportedPath,
+      method: 'EVENT',
+      rawIp: getIncomingIp(req),
+      rawUserAgent: String(req.headers['user-agent'] || ''),
+      fingerprintOverride,
+    });
+    res.status(201).json({ ok: true, event });
+  });
+
+  app.post('/api/security/unblock', (req, res) => {
+    const fp = sanitizeText((req.body as { fingerprint?: unknown } | null)?.fingerprint, 24);
+    if (!/^[a-f0-9]{12,24}$/.test(fp)) {
+      res.status(400).json({ error: 'Valid fingerprint ID required.' });
+      return;
+    }
+    const removed = unblockFingerprint(fp);
+    if (!removed) {
+      res.status(404).json({ error: 'Fingerprint not found.' });
+      return;
+    }
+    res.json({ ok: true, fingerprint: fp });
+  });
+
+  app.delete('/api/security/events', (_req, res) => {
+    clearSecurityEvents();
+    res.json({ ok: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 24-Hour Automatic System Health & Self-Repair Endpoints
+  // ---------------------------------------------------------------------------
+  app.get('/api/system/health-report', (_req, res) => {
+    res.json(getAutoHealReport());
+  });
+
+  app.post('/api/system/heal', reportLimiter, async (_req, res) => {
+    const report = await runAutoHealSweep('manual');
+    res.json(report);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Spotify OAuth 2.0 Popup Flow & Web API Proxy Routes
+  // ---------------------------------------------------------------------------
+  const OAUTH_BASE_COOKIE = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+  const OAUTH_STATE_COOKIE = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
+
+  app.get('/api/spotify/auth/url', (_req, res) => {
+    const { clientId } = getSpotifyCredentials();
+    if (!isSpotifyConfigured() || !clientId) {
+      res.status(503).json({
+        error: 'Spotify is not configured yet. Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Settings > Secrets.',
+        configured: false,
+      });
+      return;
+    }
+
+    const { state, nonce } = createOAuthState();
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...OAUTH_STATE_COOKIE,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      redirect_uri: getRedirectUri('/auth/callback'),
+      scope: SPOTIFY_SCOPES,
+      state,
+      show_dialog: 'true',
+    });
+    res.json({ url: `${SPOTIFY_AUTHORIZE_URL}?${params.toString()}` });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, OAUTH_STATE_COOKIE);
+
+    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+      recordSecurityEvent({
+        source: 'server',
+        severity: 'medium',
+        category: 'auth_fail',
+        title: 'Invalid or expired OAuth state',
+        detail: `Rejected Spotify OAuth callback (${sanitizeText(error || 'state mismatch', 60)}).`,
+        path: req.path,
+        method: req.method,
+        rawIp: getIncomingIp(req),
+        rawUserAgent: String(req.headers['user-agent'] || ''),
+      });
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth state'));
+      return;
+    }
+
+    try {
+      const tokens = await exchangeSpotifyCode(code);
+      const profile = await fetchSpotifyProfile(tokens.access_token);
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveSpotifySession(sessionId, {
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token,
+        expiresInSec: tokens.expires_in,
+        profile,
+      });
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        ...OAUTH_BASE_COOKIE,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('Spotify OAuth callback error:', err instanceof Error ? err.message : err);
+      // Avoid 502/503/504 so Nginx proxy does not intercept callback HTML
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'Spotify token exchange failed'));
+    }
+  });
+
+  app.get('/api/spotify/status', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const configured = isSpotifyConfigured();
+    const session = getSpotifySession(sid);
+    if (!session) {
+      res.json({ configured, connected: false, profile: null });
+      return;
+    }
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.clearCookie(SESSION_COOKIE_NAME, OAUTH_BASE_COOKIE);
+      res.json({ configured, connected: false, profile: null });
+      return;
+    }
+    res.json({ configured, connected: true, profile: session.profile || null });
+  });
+
+  app.post('/api/spotify/logout', (req, res) => {
+    if (!isAllowedOAuthMutationOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    deleteSpotifySession(sid);
+    res.clearCookie(SESSION_COOKIE_NAME, OAUTH_BASE_COOKIE);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/spotify/artist-albums', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Connect Spotify first to load live albums.' });
+      return;
+    }
+    const artist = sanitizeText(req.query['artist'], 80);
+    if (!artist) {
+      res.status(400).json({ error: 'Artist name is required.' });
+      return;
+    }
+    try {
+      const result = await fetchArtistAlbumsFromSpotify(token, artist);
+      if (!result) {
+        res.status(404).json({ error: `Artist "${artist}" not found on Spotify.` });
+        return;
+      }
+      res.json({
+        artistId: result.artistId,
+        artistName: result.artistName,
+        artistUrl: result.artistUrl,
+        artistImage: result.artistImage,
+        followers: result.followers,
+        albums: result.albums,
+      });
+    } catch (err) {
+      console.error('Spotify artist-albums error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Could not load albums from Spotify right now.' });
+    }
+  });
+
+  app.get('/api/spotify/albums/:albumId/tracks', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Connect Spotify first to load album tracks.' });
+      return;
+    }
+    const albumId = sanitizeText(req.params['albumId'], 40);
+    if (!/^[A-Za-z0-9]{10,40}$/.test(albumId)) {
+      recordSecurityEvent({
+        source: 'server',
+        severity: 'low',
+        category: 'malformed_probe',
+        title: 'Malformed Spotify album ID rejected',
+        detail: 'Blocked unexpected album ID parameter format.',
+        path: req.path,
+        method: req.method,
+        rawIp: getIncomingIp(req),
+        rawUserAgent: String(req.headers['user-agent'] || ''),
+      });
+      res.status(400).json({ error: 'Invalid Spotify album ID.' });
+      return;
+    }
+    try {
+      const tracks = await fetchSpotifyAlbumTracks(token, albumId);
+      res.json({ tracks });
+    } catch (err) {
+      console.error('Spotify album-tracks error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Could not load tracks from Spotify right now.' });
+    }
+  });
+
+  app.get('/api/spotify/saved-tracks', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Connect Spotify first to view your favorite songs.' });
+      return;
+    }
+    const limit = Math.min(Math.max(Number(req.query['limit']) || 50, 1), 50);
+    const offset = Math.max(Number(req.query['offset']) || 0, 0);
+    try {
+      const result = await fetchSpotifySavedTracks(token, limit, offset);
+      res.json(result);
+    } catch (err) {
+      console.error('Spotify saved-tracks error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Could not load your Spotify favorites right now.' });
+    }
+  });
+
+  app.get('/api/spotify/search', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Connect Spotify first to search Spotify songs.' });
+      return;
+    }
+    const q = sanitizeText(req.query['q'], 120);
+    if (!q) {
+      res.json({ tracks: [] });
+      return;
+    }
+    try {
+      const tracks = await searchSpotifyTracks(token, q, 30);
+      res.json({ tracks });
+    } catch (err) {
+      console.error('Spotify search error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Could not search Spotify right now.' });
+    }
+  });
+
+  app.get('/api/music/catalog', async (req, res) => {
+    const artist = sanitizeText(req.query['artist'], 80);
+    if (!artist) {
+      res.status(400).json({ error: 'Artist name is required.' });
+      return;
+    }
+    try {
+      const albums = await fetchPublicArtistAlbums(artist);
+      res.json({ artist, albums });
+    } catch (err) {
+      console.error('Music catalog error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Could not load artist catalog right now.' });
+    }
+  });
+
+  app.get('/api/music/album-tracks', async (req, res) => {
+    const id = sanitizeText(req.query['id'], 24);
+    if (!/^\d{3,20}$/.test(id)) {
+      recordSecurityEvent({
+        source: 'server',
+        severity: 'low',
+        category: 'malformed_probe',
+        title: 'Malformed catalog album ID rejected',
+        detail: 'Blocked non-numeric album ID probe on music catalog endpoint.',
+        path: req.path,
+        method: req.method,
+        rawIp: getIncomingIp(req),
+        rawUserAgent: String(req.headers['user-agent'] || ''),
+      });
+      res.status(400).json({ error: 'Valid album ID is required.' });
+      return;
+    }
+    try {
+      const tracks = await fetchPublicAlbumTracks(id);
+      res.json({ id, tracks });
+    } catch (err) {
+      console.error('Music album-tracks error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Could not load album songs right now.' });
+    }
+  });
+
+  app.get('/api/music/search', async (req, res) => {
+    const q = sanitizeText(req.query['q'], 120);
+    if (!q) {
+      res.json({ tracks: [] });
+      return;
+    }
+    try {
+      const tracks = await searchPublicSongs(q, 25);
+      res.json({ tracks });
+    } catch (err) {
+      console.error('Music search error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Could not search songs right now.' });
+    }
+  });
+
+  app.get('/api/spotify/player', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Not connected to Spotify.' });
+      return;
+    }
+    try {
+      const [playerResp, devicesResp] = await Promise.all([
+        fetch(`${SPOTIFY_API_BASE}/me/player`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`${SPOTIFY_API_BASE}/me/player/devices`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
+      let playback: unknown = null;
+      if (playerResp.status === 200) {
+        const raw = (await playerResp.json()) as {
+          is_playing?: boolean;
+          shuffle_state?: boolean;
+          device?: { id?: string; name?: string; type?: string; volume_percent?: number };
+          item?: {
+            id?: string;
+            name?: string;
+            uri?: string;
+            artists?: Array<{ name?: string }>;
+            album?: { name?: string; images?: Array<{ url?: string }> };
+            external_urls?: { spotify?: string };
+          };
+        };
+        playback = {
+          isPlaying: Boolean(raw.is_playing),
+          shuffleState: Boolean(raw.shuffle_state),
+          deviceName: raw.device?.name || '',
+          deviceId: raw.device?.id || '',
+          volumePercent: raw.device?.volume_percent ?? null,
+          track: raw.item
+            ? {
+                id: raw.item.id || '',
+                name: raw.item.name || '',
+                artist: (raw.item.artists || []).map((a) => a.name).filter(Boolean).join(', '),
+                album: raw.item.album?.name || '',
+                image: raw.item.album?.images?.[0]?.url || '',
+                url: raw.item.external_urls?.spotify || '',
+              }
+            : null,
+        };
+      }
+      let devices: Array<{ id: string; name: string; type: string; isActive: boolean }> = [];
+      if (devicesResp.ok) {
+        const rawDevices = (await devicesResp.json()) as {
+          devices?: Array<{ id?: string; name?: string; type?: string; is_active?: boolean }>;
+        };
+        devices = (rawDevices.devices || [])
+          .filter((d) => d.id && d.name)
+          .map((d) => ({
+            id: d.id!,
+            name: d.name!,
+            type: d.type || 'Device',
+            isActive: Boolean(d.is_active),
+          }));
+      }
+      res.json({ playback, devices });
+    } catch {
+      res.status(500).json({ error: 'Could not read Spotify playback status.' });
+    }
+  });
+
+  app.put('/api/spotify/player/play', async (req, res) => {
+    if (!isAllowedOAuthMutationOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Not connected to Spotify.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      contextUri?: unknown;
+      trackUri?: unknown;
+      deviceId?: unknown;
+      shuffle?: unknown;
+    };
+    const contextUri =
+      typeof body.contextUri === 'string' && /^spotify:(album|artist|playlist):[A-Za-z0-9]+$/.test(body.contextUri)
+        ? body.contextUri
+        : undefined;
+    const trackUri =
+      typeof body.trackUri === 'string' && /^spotify:track:[A-Za-z0-9]+$/.test(body.trackUri)
+        ? body.trackUri
+        : undefined;
+    const deviceId =
+      typeof body.deviceId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(body.deviceId)
+        ? body.deviceId
+        : undefined;
+    try {
+      if (typeof body.shuffle === 'boolean') {
+        const shuffleUrl = new URL(`${SPOTIFY_API_BASE}/me/player/shuffle`);
+        shuffleUrl.searchParams.set('state', String(body.shuffle));
+        if (deviceId) shuffleUrl.searchParams.set('device_id', deviceId);
+        await fetch(shuffleUrl.toString(), {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => undefined);
+      }
+      const playUrl = new URL(`${SPOTIFY_API_BASE}/me/player/play`);
+      if (deviceId) playUrl.searchParams.set('device_id', deviceId);
+      const payload = trackUri
+        ? { uris: [trackUri] }
+        : contextUri
+        ? { context_uri: contextUri }
+        : undefined;
+      const resp = await fetch(playUrl.toString(), {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: payload ? JSON.stringify(payload) : undefined,
+      });
+      if (resp.status === 404) {
+        res.status(404).json({ error: 'Open Spotify on your phone or computer first so an active device is ready.' });
+        return;
+      }
+      if (resp.status === 403) {
+        res.status(403).json({ error: 'Remote playback control requires Spotify Premium. Use the built-in Spotify player embed below!' });
+        return;
+      }
+      if (!resp.ok && resp.status !== 204) {
+        res.status(resp.status).json({ error: 'Spotify could not start playback on that device.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Could not reach Spotify playback API.' });
+    }
+  });
+
+  app.put('/api/spotify/player/pause', async (req, res) => {
+    if (!isAllowedOAuthMutationOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Not connected to Spotify.' });
+      return;
+    }
+    try {
+      const resp = await fetch(`${SPOTIFY_API_BASE}/me/player/pause`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      res.status(resp.ok || resp.status === 204 ? 200 : resp.status).json({ ok: resp.ok || resp.status === 204 });
+    } catch {
+      res.status(500).json({ error: 'Could not pause Spotify playback.' });
+    }
+  });
+
+  app.post('/api/spotify/player/next', async (req, res) => {
+    if (!isAllowedOAuthMutationOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Not connected to Spotify.' });
+      return;
+    }
+    try {
+      const resp = await fetch(`${SPOTIFY_API_BASE}/me/player/next`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      res.status(resp.ok || resp.status === 204 ? 200 : resp.status).json({ ok: resp.ok || resp.status === 204 });
+    } catch {
+      res.status(500).json({ error: 'Could not skip track on Spotify.' });
+    }
+  });
+
+  app.post('/api/spotify/player/previous', async (req, res) => {
+    if (!isAllowedOAuthMutationOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Not connected to Spotify.' });
+      return;
+    }
+    try {
+      const resp = await fetch(`${SPOTIFY_API_BASE}/me/player/previous`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      res.status(resp.ok || resp.status === 204 ? 200 : resp.status).json({ ok: resp.ok || resp.status === 204 });
+    } catch {
+      res.status(500).json({ error: 'Could not go to previous track on Spotify.' });
+    }
+  });
+
+  app.put('/api/spotify/player/shuffle', async (req, res) => {
+    if (!isAllowedOAuthMutationOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const token = await getValidSpotifyAccessToken(sid);
+    if (!token) {
+      res.status(401).json({ error: 'Not connected to Spotify.' });
+      return;
+    }
+    const state = Boolean((req.body as { state?: unknown } | null)?.state);
+    try {
+      const resp = await fetch(`${SPOTIFY_API_BASE}/me/player/shuffle?state=${state}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      res.status(resp.ok || resp.status === 204 ? 200 : resp.status).json({ ok: resp.ok || resp.status === 204, state });
+    } catch {
+      res.status(500).json({ error: 'Could not toggle Spotify shuffle.' });
+    }
   });
 
   app.get('/api/capabilities', async (_req, res, next) => {
@@ -319,6 +1001,7 @@ async function startServer() {
 
     const safeStdin = typeof stdin === 'string' ? stdin.slice(0, 16_000) : '';
     const startTime = Date.now();
+    lastRunStartedAt = startTime;
     let tmpDir = '';
     activeRuns += 1;
 
@@ -649,6 +1332,17 @@ conn.close()
     }
     const errObj = err as { status?: number; type?: string; message?: string } | null;
     if (err instanceof SyntaxError && errObj?.status === 400) {
+      recordSecurityEvent({
+        source: 'server',
+        severity: 'low',
+        category: 'malformed_probe',
+        title: 'Malformed JSON body rejected',
+        detail: `Rejected syntactically invalid JSON sent to ${req.path}.`,
+        path: req.path,
+        method: req.method,
+        rawIp: getIncomingIp(req),
+        rawUserAgent: String(req.headers['user-agent'] || ''),
+      });
       res.status(400).json({ error: 'Invalid JSON request body.' });
       return;
     }
@@ -656,7 +1350,9 @@ conn.close()
       res.status(413).json({ error: 'Request payload is too large.' });
       return;
     }
-    console.error('Server error on', req.path, err instanceof Error ? err.message : 'Unknown error');
+    const errMsg = err instanceof Error ? err.message : 'Unknown error';
+    recordRecoveredError(`HTTP ${req.method} ${req.path}`, errMsg);
+    console.error('Server error on', req.path, errMsg);
     res.status(500).json({ error: 'An unexpected server error occurred.' });
   });
 
@@ -670,6 +1366,17 @@ conn.close()
     maxPayload: 64 * 1024,
     verifyClient: (info, done) => {
       if (!isAllowedOrigin(info.req.headers)) {
+        recordSecurityEvent({
+          source: 'server',
+          severity: 'high',
+          category: 'ws_violation',
+          title: 'Unauthorized WebSocket origin blocked',
+          detail: 'Blocked cross-origin WebSocket upgrade attempt on /ws.',
+          path: '/ws',
+          method: 'WS',
+          rawIp: getUpgradeIp(info.req),
+          rawUserAgent: String(info.req.headers['user-agent'] || ''),
+        });
         done(false, 403, 'Forbidden');
         return;
       }
@@ -679,6 +1386,17 @@ conn.close()
       }
       const ip = getUpgradeIp(info.req);
       if ((wsCountByIp.get(ip) || 0) >= MAX_WS_PER_IP) {
+        recordSecurityEvent({
+          source: 'server',
+          severity: 'medium',
+          category: 'ws_violation',
+          title: 'WebSocket connection flood blocked',
+          detail: `Exceeded max ${MAX_WS_PER_IP} concurrent connections per IP.`,
+          path: '/ws',
+          method: 'WS',
+          rawIp: ip,
+          rawUserAgent: String(info.req.headers['user-agent'] || ''),
+        });
         done(false, 429, 'Too many connections');
         return;
       }
@@ -720,6 +1438,18 @@ conn.close()
       safeSend(client, raw);
     }
   };
+
+  setSecurityAlertListener((securityEvent) => {
+    const payload: WsBroadcastEvent = {
+      type: 'security:alert',
+      securityEvent,
+      timestamp: securityEvent.timestamp,
+    };
+    const serialized = JSON.stringify(payload);
+    for (const client of wss.clients) {
+      safeSend(client, serialized);
+    }
+  });
 
   const heartbeatTimer = setInterval(() => {
     for (const [socket, meta] of connectedClients.entries()) {
@@ -771,7 +1501,22 @@ conn.close()
         meta.msgResetAt = now + WS_MSG_WINDOW_MS;
       }
       meta.msgCount += 1;
-      if (meta.msgCount > WS_MSG_LIMIT) return;
+      if (meta.msgCount > WS_MSG_LIMIT) {
+        if (meta.msgCount === WS_MSG_LIMIT + 1) {
+          recordSecurityEvent({
+            source: 'server',
+            severity: 'medium',
+            category: 'ws_violation',
+            title: 'WebSocket message flood throttled',
+            detail: `Client ${clientId} exceeded ${WS_MSG_LIMIT} messages in 10s.`,
+            path: '/ws',
+            method: 'WS',
+            rawIp: meta.ip,
+            rawUserAgent: String(req.headers['user-agent'] || ''),
+          });
+        }
+        return;
+      }
 
       try {
         const parsed = JSON.parse(data.toString('utf8')) as {
@@ -853,6 +1598,58 @@ conn.close()
 
     socket.on('close', () => cleanup(true));
     socket.on('error', () => cleanup(false));
+  });
+
+  startAutoHealer({
+    tempPrefix: TEMP_PREFIX,
+    maxTempAgeMs: MAX_TEMP_AGE_MS,
+    getActiveRuns: () => activeRuns,
+    resetStuckActiveRuns: () => {
+      // Only clear if activeRuns > 0 and no compile job started in the last 2 minutes
+      if (activeRuns > 0 && Date.now() - lastRunStartedAt > 2 * 60 * 1000) {
+        const cleared = activeRuns;
+        activeRuns = 0;
+        return cleared;
+      }
+      return 0;
+    },
+    reconcileWebSockets: () => {
+      let prunedSockets = 0;
+      for (const [socket, meta] of connectedClients.entries()) {
+        if (
+          socket.readyState === WebSocket.CLOSED ||
+          socket.readyState === WebSocket.CLOSING
+        ) {
+          connectedClients.delete(socket);
+          prunedSockets += 1;
+        } else if (!meta.alive) {
+          try {
+            socket.terminate();
+          } catch {
+            // Ignore terminate errors
+          }
+          connectedClients.delete(socket);
+          prunedSockets += 1;
+        }
+      }
+      const actualCounts = new Map<string, number>();
+      for (const meta of connectedClients.values()) {
+        actualCounts.set(meta.ip, (actualCounts.get(meta.ip) || 0) + 1);
+      }
+      let reconciledIps = 0;
+      for (const [ip, count] of wsCountByIp.entries()) {
+        const real = actualCounts.get(ip) || 0;
+        if (real !== count) {
+          if (real === 0) {
+            wsCountByIp.delete(ip);
+          } else {
+            wsCountByIp.set(ip, real);
+          }
+          reconciledIps += 1;
+        }
+      }
+      return { prunedSockets, reconciledIps, liveClients: connectedClients.size };
+    },
   });
 
   server.listen(PORT, '0.0.0.0', () => {

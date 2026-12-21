@@ -12,7 +12,9 @@ import firebaseConfig from '../firebase-applet-config.json';
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 function createFirestoreInstance(): Firestore {
-  const databaseId = firebaseConfig.firestoreDatabaseId;
+  const databaseId =
+    (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+    'ai-studio-filecodemanager-931580fb-25b4-4fdc-bab7-d3356bd046e9';
   if (typeof window === 'undefined') {
     return getFirestore(app, databaseId);
   }
@@ -31,9 +33,15 @@ function createFirestoreInstance(): Firestore {
   }
 }
 
+export const GOOGLE_DRIVE_SCOPES = [
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.readonly',
+] as const;
+
 export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+GOOGLE_DRIVE_SCOPES.forEach((scope) => googleProvider.addScope(scope));
 
 export enum OperationType {
   CREATE = 'create',

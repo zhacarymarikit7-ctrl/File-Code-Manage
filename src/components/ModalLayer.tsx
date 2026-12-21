@@ -9,6 +9,7 @@ import {
   Folder,
   FolderInput,
   FolderLock,
+  HardDrive,
   Lock,
   MoreHorizontal,
   Pencil,
@@ -74,6 +75,7 @@ interface ModalLayerProps {
   onSaveEditor: () => void;
   onSaveToDevice: () => void;
   onSaveToFolder: () => void;
+  onSaveToGoogleDrive?: () => void;
   onVerifySensitive: (password: string) => Promise<string | null>;
   onCancelSensitive: () => void;
   onSwitchToMenuAction: (next: ModalState) => void;
@@ -118,6 +120,7 @@ export function ModalLayer({
   onSaveEditor,
   onSaveToDevice,
   onSaveToFolder,
+  onSaveToGoogleDrive,
   onVerifySensitive,
   onCancelSensitive,
   onSwitchToMenuAction,
@@ -1896,6 +1899,24 @@ export function ModalLayer({
                   Uses the browser’s native file picker where supported.
                 </div>
               </button>
+              {onSaveToGoogleDrive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onSaveToGoogleDrive();
+                  }}
+                  className="w-full rounded-lg border-[1.5px] border-[#8f5b06]/40 bg-[#f4c96b]/15 p-3.5 text-left transition hover:border-[#8f5b06] hover:bg-[#f4c96b]/30 dark:border-[#eab347]/40 dark:bg-[#eab347]/10 dark:hover:border-[#eab347]"
+                >
+                  <div className="flex items-center gap-1.5 text-sm font-semibold text-[#181715] dark:text-[#f0ece2]">
+                    <HardDrive className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+                    <span>Save to Google Drive</span>
+                  </div>
+                  <div className="mt-0.5 text-xs text-[#575147] dark:text-[#a39d91]">
+                    Upload this file directly to your Google Drive account.
+                  </div>
+                </button>
+              )}
             </div>
           </div>
         </div>

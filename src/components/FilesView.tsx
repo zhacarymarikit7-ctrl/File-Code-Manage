@@ -6,6 +6,7 @@ import {
   Folder,
   FolderLock,
   FolderPlus,
+  HardDrive,
   Lock,
   MoreHorizontal,
   Pencil,
@@ -40,6 +41,7 @@ interface FilesViewProps {
   onRenameFolder: (id: number) => void;
   onDeleteFolder: (id: number) => void;
   onDownloadFolderZip: (folderName: string) => void;
+  onOpenGoogleDrive?: (folderName: string | null) => void;
   onOpenCreateFile: (folder?: string) => void;
   onUploadFiles: (files: File[], destination: string) => void;
   onOpenFile: (id: number) => void;
@@ -68,6 +70,7 @@ export function FilesView({
   onRenameFolder,
   onDeleteFolder,
   onDownloadFolderZip,
+  onOpenGoogleDrive,
   onOpenCreateFile,
   onUploadFiles,
   onOpenFile,
@@ -165,6 +168,16 @@ export function FilesView({
               <Archive className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
               <span>Export ZIP</span>
             </button>
+            {onOpenGoogleDrive && (
+              <button
+                type="button"
+                onClick={() => onOpenGoogleDrive(openFolder)}
+                className="retro-btn-secondary px-3.5 py-2 text-xs"
+              >
+                <HardDrive className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+                <span>Google Drive</span>
+              </button>
+            )}
             {!selectionMode && hasDeletableItems && onStartSelectMode && (
               <button
                 type="button"
@@ -433,6 +446,16 @@ export function FilesView({
             <FolderPlus className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
             <span>New folder</span>
           </button>
+          {onOpenGoogleDrive && (
+            <button
+              type="button"
+              onClick={() => onOpenGoogleDrive(null)}
+              className="retro-btn-secondary px-3.5 py-2 text-xs"
+            >
+              <HardDrive className="h-3.5 w-3.5 text-[#8f5b06] dark:text-[#eab347]" />
+              <span>Google Drive</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenCreateFile('Personal workspace')}

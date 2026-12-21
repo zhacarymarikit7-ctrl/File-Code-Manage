@@ -32,6 +32,7 @@ import type {
   WorkspaceData,
   WorkspaceFile,
 } from '../types/workspace';
+import { sanitizeLogId, type SecurityCategory, type SecurityEvent, type SecuritySeverity } from './securitySensor';
 
 export const MAX_CLOUD_CONTENT_LEN = 600000;
 
@@ -407,6 +408,117 @@ export async function deleteFolderFromCloud(uid: string, folderId: number): Prom
   const path = `users/${uid}/folders/${fid}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'folders', fid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function syncSecurityLogToCloud(uid: string, event: SecurityEvent): Promise<boolean> {
+  const logId = sanitizeLogId(event.id);
+  const path = `users/${uid}/securityLogs/${logId}`;
+  const ref = doc(db, 'users', uid, 'securityLogs', logId);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      return true;
+    }
+    await setDoc(ref, {
+      ownerId: uid,
+      logId,
+      source: event.source === 'client' ? 'client' : 'server',
+      severity: (['low', 'medium', 'high', 'critical'].includes(event.severity)
+        ? event.severity
+        : 'medium') as SecuritySeverity,
+      category: ([
+        'probe',
+        'traversal',
+        'sqli',
+        'xss',
+        'cmd_inject',
+        'scanner_agent',
+        'origin_spoof',
+        'rate_limit',
+        'auth_fail',
+        'ws_violation',
+        'malformed_probe',
+        'brute_force',
+        'locked_file',
+        'tamper',
+      ].includes(event.category)
+        ? event.category
+        : 'tamper') as SecurityCategory,
+      title: (event.title || 'Security event').slice(0, 120),
+      detail: (event.detail || '').slice(0, 300),
+      path: (event.path || '/').slice(0, 160),
+      method: (event.method || 'GET').slice(0, 16),
+      maskedIp: (event.maskedIp || 'unknown').slice(0, 64),
+      fingerprint: (event.fingerprint || 'unknown').slice(0, 64),
+      userAgent: (event.userAgent || 'Unknown client').slice(0, 120),
+      riskScore: Math.min(100, Math.max(0, Number(event.riskScore) || 0)),
+      repeatCount: Math.min(100000, Math.max(1, Math.round(Number(event.repeatCount) || 1))),
+      blocked: Boolean(event.blocked),
+      detectedAt: (event.timestamp || new Date().toISOString()).slice(0, 40),
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    return false;
+  }
+}
+
+export async function loadSecurityLogsFromCloud(uid: string): Promise<SecurityEvent[]> {
+  const path = `users/${uid}/securityLogs`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'users', uid, 'securityLogs'),
+        where('ownerId', '==', uid),
+        limit(50)
+      )
+    );
+    return snap.docs
+      .map((d) => {
+        const v = d.data();
+        return {
+          id: String(v.logId || d.id),
+          source: v.source === 'client' ? 'client' : 'server',
+          severity: (['low', 'medium', 'high', 'critical'].includes(String(v.severity))
+            ? v.severity
+            : 'medium') as SecuritySeverity,
+          category: String(v.category || 'tamper') as SecurityCategory,
+          title: String(v.title || 'Security event'),
+          detail: String(v.detail || ''),
+          path: String(v.path || '/'),
+          method: String(v.method || 'GET'),
+          maskedIp: String(v.maskedIp || 'unknown'),
+          fingerprint: String(v.fingerprint || 'unknown'),
+          userAgent: String(v.userAgent || 'Unknown client'),
+          riskScore: Number(v.riskScore) || 0,
+          repeatCount: Number(v.repeatCount) || 1,
+          blocked: Boolean(v.blocked),
+          timestamp: typeof v.detectedAt === 'string' && v.detectedAt ? v.detectedAt : toIso(v.createdAt),
+          cloudSynced: true,
+        } satisfies SecurityEvent;
+      })
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function clearSecurityLogsInCloud(uid: string): Promise<void> {
+  const path = `users/${uid}/securityLogs`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'users', uid, 'securityLogs'),
+        where('ownerId', '==', uid),
+        limit(50)
+      )
+    );
+    await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

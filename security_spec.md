@@ -19,3 +19,7 @@
 10. Oversized ID poisoning (`fileId` > 128 chars or containing invalid characters).
 11. Oversized file content (> 650,000 bytes) causing denial-of-wallet/doc-limit failure.
 12. Orphaned subcollection write under a non-existent `/users/{userId}` parent.
+13. Tampering/updating an existing `/users/{userId}/securityLogs/{logId}` audit record (`allow update: if false`).
+14. Shadow field injection or forged `riskScore` (> 100) or invalid `severity` enum on `/users/{userId}/securityLogs/{logId}`.
+15. Cross-user read/list scraping of another user's `/users/{otherUid}/securityLogs`.
+
