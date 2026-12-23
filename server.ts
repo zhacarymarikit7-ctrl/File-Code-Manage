@@ -37,7 +37,7 @@ import {
 import {
   fetchPublicAlbumTracks,
   fetchPublicArtistAlbums,
-  resolveFullTrackStream,
+  resolveFullTrackCandidates,
   searchPublicSongs,
 } from './server/musicCatalogApi.ts';
 import {
@@ -724,16 +724,24 @@ async function startServer() {
     const title = sanitizeText(req.query['title'], 140);
     const artist = sanitizeText(req.query['artist'], 120);
     const durationMs = Math.max(0, Number(req.query['durationMs']) || 0);
+    const rawExclude = sanitizeText(req.query['exclude'], 240);
+    const excludeIds = rawExclude
+      ? rawExclude
+          .split(',')
+          .map((id) => id.trim())
+          .filter((id) => /^[A-Za-z0-9_-]{8,16}$/.test(id))
+          .slice(0, 12)
+      : [];
     if (!title) {
       res.status(400).json({ error: 'Song title is required.' });
       return;
     }
     try {
-      const match = await resolveFullTrackStream(title, artist, durationMs);
-      res.json({ match });
+      const candidates = await resolveFullTrackCandidates(title, artist, durationMs, excludeIds);
+      res.json({ match: candidates[0] || null, candidates });
     } catch (err) {
       console.error('Full track resolve error:', err instanceof Error ? err.message : err);
-      res.json({ match: null });
+      res.json({ match: null, candidates: [] });
     }
   });
 

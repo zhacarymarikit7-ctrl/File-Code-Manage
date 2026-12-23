@@ -42,14 +42,14 @@ export interface FullTrackMatch {
 const g = globalThis as typeof globalThis & {
   __publicMusicAlbumsCache?: Map<string, CacheEntry<PublicAlbumItem[]>>;
   __publicMusicTracksCache?: Map<string, CacheEntry<PublicTrackItem[]>>;
-  __publicFullTrackCache?: Map<string, CacheEntry<FullTrackMatch | null>>;
+  __publicFullTrackCandidatesCache?: Map<string, CacheEntry<FullTrackMatch[]>>;
 };
 
 const albumsCache = (g.__publicMusicAlbumsCache ??= new Map());
 const tracksCache = (g.__publicMusicTracksCache ??= new Map());
-const fullTrackCache = (g.__publicFullTrackCache ??= new Map());
+const fullTrackCache = (g.__publicFullTrackCandidatesCache ??= new Map());
 
-function setBounded<T>(map: Map<string, CacheEntry<T>>, key: string, value: T): void {
+function setBounded<T>(map: Map<string, CacheEntry<T>>, key: string, value: T, ttlMs = CACHE_TTL_MS): void {
   const now = Date.now();
   for (const [k, v] of map.entries()) {
     if (v.expiresAt <= now) map.delete(k);
@@ -59,7 +59,7 @@ function setBounded<T>(map: Map<string, CacheEntry<T>>, key: string, value: T): 
     if (!oldest) break;
     map.delete(oldest);
   }
-  map.set(key, { value, expiresAt: now + CACHE_TTL_MS });
+  map.set(key, { value, expiresAt: now + ttlMs });
 }
 
 function upscaleArt(url?: string): string {
@@ -253,21 +253,63 @@ function parseLengthTextToSeconds(raw: string): number {
 }
 
 const FULL_TRACK_TTL_MS = 6 * 60 * 60 * 1000;
+const EMPTY_TRACK_TTL_MS = 2 * 60 * 1000;
+const MAX_FULL_CANDIDATES = 6;
+const YT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{8,16}$/;
 
-export async function resolveFullTrackStream(
-  title: string,
-  artist: string,
-  expectedDurationMs = 0
-): Promise<FullTrackMatch | null> {
-  const cleanTitle = title.trim();
-  const cleanArtist = artist.trim();
-  if (!cleanTitle) return null;
+const UNWANTED_TERMS = [
+  'karaoke',
+  'instrumental',
+  'cover',
+  'slowed',
+  'reverb',
+  'nightcore',
+  '8d audio',
+  '1 hour',
+  '10 hours',
+  'reaction',
+  'tutorial',
+  'guitar lesson',
+  'piano lesson',
+  'teaser',
+  'trailer',
+  'parody',
+  'chipmunk',
+];
 
-  const cacheKey = `${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}`;
-  const cached = fullTrackCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
+interface ScoredYtCandidate extends FullTrackMatch {
+  score: number;
+}
 
-  const query = `${cleanArtist} ${cleanTitle} official audio`.trim();
+interface YtInitialDataPayload {
+  contents?: {
+    twoColumnSearchResultsRenderer?: {
+      primaryContents?: {
+        sectionListRenderer?: {
+          contents?: Array<{
+            itemSectionRenderer?: {
+              contents?: Array<{
+                videoRenderer?: {
+                  videoId?: string;
+                  title?: { runs?: Array<{ text?: string }> };
+                  ownerText?: { runs?: Array<{ text?: string }> };
+                  lengthText?: { simpleText?: string };
+                };
+              }>;
+            };
+          }>;
+        };
+      };
+    };
+  };
+}
+
+async function searchYouTubeScoredCandidates(
+  query: string,
+  cleanTitle: string,
+  cleanArtist: string,
+  expectedSec: number
+): Promise<ScoredYtCandidate[]> {
   const searchResp = await fetch(
     `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
     {
@@ -285,68 +327,19 @@ export async function resolveFullTrackStream(
 
   const html = await searchResp.text();
   const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
-  if (!match) return null;
+  if (!match) return [];
 
-  interface YtVideoCandidate {
-    videoId: string;
-    title: string;
-    channel: string;
-    durationSec: number;
-    score: number;
-  }
-
-  let parsed: {
-    contents?: {
-      twoColumnSearchResultsRenderer?: {
-        primaryContents?: {
-          sectionListRenderer?: {
-            contents?: Array<{
-              itemSectionRenderer?: {
-                contents?: Array<{
-                  videoRenderer?: {
-                    videoId?: string;
-                    title?: { runs?: Array<{ text?: string }> };
-                    ownerText?: { runs?: Array<{ text?: string }> };
-                    lengthText?: { simpleText?: string };
-                  };
-                }>;
-              };
-            }>;
-          };
-        };
-      };
-    };
-  };
-
+  let parsed: YtInitialDataPayload;
   try {
-    parsed = JSON.parse(match[1]) as typeof parsed;
+    parsed = JSON.parse(match[1]) as YtInitialDataPayload;
   } catch {
-    return null;
+    return [];
   }
 
-  const expectedSec = expectedDurationMs > 0 ? Math.round(expectedDurationMs / 1000) : 0;
   const lowerTitleQuery = cleanTitle.toLowerCase();
   const lowerArtistQuery = cleanArtist.toLowerCase();
+  const out: ScoredYtCandidate[] = [];
 
-  const unwantedTerms = [
-    'karaoke',
-    'instrumental',
-    'cover',
-    'slowed',
-    'reverb',
-    'nightcore',
-    '8d audio',
-    '1 hour',
-    '10 hours',
-    'reaction',
-    'tutorial',
-    'guitar lesson',
-    'piano lesson',
-    'teaser',
-    'trailer',
-  ];
-
-  const candidates: YtVideoCandidate[] = [];
   const sections =
     parsed.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer
       ?.contents || [];
@@ -355,22 +348,24 @@ export async function resolveFullTrackStream(
     for (const item of sec.itemSectionRenderer?.contents || []) {
       const v = item.videoRenderer;
       if (!v?.videoId || !v.lengthText?.simpleText) continue;
-      if (!/^[A-Za-z0-9_-]{8,16}$/.test(v.videoId)) continue;
+      if (!YT_VIDEO_ID_RE.test(v.videoId)) continue;
 
       const candTitle = (v.title?.runs || []).map((r) => r.text || '').join('').trim();
       const channel = (v.ownerText?.runs || []).map((r) => r.text || '').join('').trim();
       const durationSec = parseLengthTextToSeconds(v.lengthText.simpleText);
-      if (!candTitle || durationSec < 45 || durationSec > 900) continue;
+      if (!candTitle || durationSec < 45 || durationSec > 1200) continue;
 
       const lowerCand = candTitle.toLowerCase();
       const lowerChan = channel.toLowerCase();
       let score = 0;
 
       if (lowerCand.includes('official audio') || lowerCand.includes('provided to youtube')) {
-        score += 35;
+        score += 36;
       } else if (lowerCand.includes('official lyric')) {
-        score += 24;
+        score += 28;
       } else if (lowerCand.includes('lyric')) {
+        score += 22;
+      } else if (lowerCand.includes('audio')) {
         score += 18;
       } else if (lowerCand.includes('official')) {
         score += 14;
@@ -380,23 +375,28 @@ export async function resolveFullTrackStream(
       if (lowerArtistQuery && (lowerChan.includes(lowerArtistQuery) || lowerCand.includes(lowerArtistQuery))) {
         score += 20;
       }
-      if (lowerCand.includes(lowerTitleQuery)) score += 20;
+      if (lowerCand.includes(lowerTitleQuery)) score += 22;
 
-      for (const term of unwantedTerms) {
+      for (const term of UNWANTED_TERMS) {
         if (lowerCand.includes(term) && !lowerTitleQuery.includes(term)) {
-          score -= 35;
+          score -= 40;
         }
+      }
+
+      // Slightly discourage "live" performances when searching studio songs unless title asks for live
+      if (lowerCand.includes('live') && !lowerTitleQuery.includes('live')) {
+        score -= 12;
       }
 
       if (expectedSec > 0) {
         const diff = Math.abs(durationSec - expectedSec);
-        if (diff <= 10) score += 45;
-        else if (diff <= 25) score += 28;
-        else if (diff <= 45) score += 12;
-        else if (diff > 90) score -= 25;
+        if (diff <= 8) score += 48;
+        else if (diff <= 20) score += 30;
+        else if (diff <= 40) score += 14;
+        else if (diff > 90) score -= 28;
       }
 
-      candidates.push({
+      out.push({
         videoId: v.videoId,
         title: candTitle,
         channel,
@@ -406,36 +406,115 @@ export async function resolveFullTrackStream(
     }
   }
 
-  candidates.sort((a, b) => b.score - a.score);
+  return out;
+}
 
-  for (const cand of candidates.slice(0, 6)) {
-    try {
-      const oembedResp = await fetch(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(
-          `https://www.youtube.com/watch?v=${cand.videoId}`
-        )}&format=json`,
-        { signal: AbortSignal.timeout(4000) }
-      );
-      if (oembedResp.ok) {
-        const result: FullTrackMatch = {
-          videoId: cand.videoId,
-          title: cand.title,
-          channel: cand.channel,
-          durationSec: cand.durationSec,
-        };
-        while (fullTrackCache.size >= MAX_CACHE_ENTRIES) {
-          const oldest = fullTrackCache.keys().next().value;
-          if (!oldest) break;
-          fullTrackCache.delete(oldest);
-        }
-        fullTrackCache.set(cacheKey, { value: result, expiresAt: Date.now() + FULL_TRACK_TTL_MS });
-        return result;
-      }
-    } catch {
-      // Try next candidate
+async function verifyOembed(videoId: string): Promise<boolean> {
+  try {
+    const resp = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(
+        `https://www.youtube.com/watch?v=${videoId}`
+      )}&format=json`,
+      { signal: AbortSignal.timeout(4000) }
+    );
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveFullTrackCandidates(
+  title: string,
+  artist: string,
+  expectedDurationMs = 0,
+  excludeIds: string[] = []
+): Promise<FullTrackMatch[]> {
+  const cleanTitle = title.trim();
+  const cleanArtist = artist.trim();
+  if (!cleanTitle) return [];
+
+  const excludeSet = new Set(excludeIds.filter((id) => YT_VIDEO_ID_RE.test(id)));
+  const cacheKey = `${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}`;
+  const cached = fullTrackCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    const filtered = cached.value.filter((item: FullTrackMatch) => !excludeSet.has(item.videoId));
+    if (filtered.length > 0 || cached.value.length === 0) {
+      return filtered;
     }
   }
 
-  fullTrackCache.set(cacheKey, { value: null, expiresAt: Date.now() + 10 * 60 * 1000 });
-  return null;
+  const expectedSec = expectedDurationMs > 0 ? Math.round(expectedDurationMs / 1000) : 0;
+  const byId = new Map<string, ScoredYtCandidate>();
+  const addResults = (list: ScoredYtCandidate[]) => {
+    for (const item of list) {
+      const prev = byId.get(item.videoId);
+      if (!prev || item.score > prev.score) {
+        byId.set(item.videoId, item);
+      }
+    }
+  };
+
+  let hadNetworkError = false;
+  const primaryQuery = `${cleanArtist} ${cleanTitle} official audio`.trim();
+  try {
+    addResults(await searchYouTubeScoredCandidates(primaryQuery, cleanTitle, cleanArtist, expectedSec));
+  } catch {
+    hadNetworkError = true;
+  }
+
+  const strongCount = Array.from(byId.values()).filter((c) => c.score >= 35).length;
+  if (strongCount < 3 || byId.size < 4) {
+    const secondaryQuery = `${cleanArtist} ${cleanTitle} lyrics`.trim();
+    try {
+      addResults(await searchYouTubeScoredCandidates(secondaryQuery, cleanTitle, cleanArtist, expectedSec));
+      hadNetworkError = false;
+    } catch {
+      if (byId.size === 0) hadNetworkError = true;
+    }
+  }
+
+  if (byId.size === 0) {
+    if (!hadNetworkError) {
+      setBounded(fullTrackCache, cacheKey, [], EMPTY_TRACK_TTL_MS);
+    }
+    return [];
+  }
+
+  const ranked = Array.from(byId.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 10);
+
+  const checks = await Promise.all(
+    ranked.map(async (cand) => ({
+      cand,
+      ok: await verifyOembed(cand.videoId),
+    }))
+  );
+
+  const verifiedAll: FullTrackMatch[] = checks
+    .filter((entry) => entry.ok)
+    .slice(0, MAX_FULL_CANDIDATES)
+    .map(({ cand }) => ({
+      videoId: cand.videoId,
+      title: cand.title,
+      channel: cand.channel,
+      durationSec: cand.durationSec,
+    }));
+
+  if (verifiedAll.length > 0) {
+    setBounded(fullTrackCache, cacheKey, verifiedAll, FULL_TRACK_TTL_MS);
+  } else {
+    setBounded(fullTrackCache, cacheKey, [], EMPTY_TRACK_TTL_MS);
+  }
+
+  return verifiedAll.filter((item) => !excludeSet.has(item.videoId));
+}
+
+export async function resolveFullTrackStream(
+  title: string,
+  artist: string,
+  expectedDurationMs = 0
+): Promise<FullTrackMatch | null> {
+  const candidates = await resolveFullTrackCandidates(title, artist, expectedDurationMs);
+  return candidates[0] || null;
 }

@@ -839,3 +839,109 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Animated Greeting keyframes (transform & opacity only for smooth mobile/WebView rendering) */
+@keyframes greeting-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes greeting-cursor-blink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+@keyframes greeting-underline-draw {
+  0% {
+    transform: scaleX(0);
+    opacity: 0.4;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+@keyframes greeting-name-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes greeting-icon-float {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes greeting-icon-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes greeting-subtitle-fade {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.greeting-rise {
+  animation: greeting-rise 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.greeting-cursor {
+  animation: greeting-cursor-blink 900ms steps(2, start) infinite;
+}
+
+.greeting-name-pop {
+  animation: greeting-name-pop 520ms cubic-bezier(0.16, 1, 0.3, 1) 120ms both;
+}
+
+.greeting-underline {
+  transform-origin: left center;
+  animation: greeting-underline-draw 620ms cubic-bezier(0.16, 1, 0.3, 1) 360ms both;
+}
+
+.greeting-icon-float {
+  animation: greeting-icon-float 3.4s ease-in-out infinite;
+}
+
+.greeting-icon-spin {
+  animation: greeting-icon-spin 18s linear infinite;
+}
+
+.greeting-subtitle-fade {
+  animation: greeting-subtitle-fade 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+

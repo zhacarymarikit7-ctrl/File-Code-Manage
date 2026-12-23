@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ChevronDown,
   CloudRain,
   Disc3,
   ExternalLink,
@@ -11,10 +12,13 @@ import {
   Pause,
   Play,
   RefreshCw,
+  Repeat,
+  Repeat1,
   Search,
   Shuffle,
   SkipBack,
   SkipForward,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -55,6 +59,12 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
   const bottomClass = selectionMode ? 'bottom-28 sm:bottom-24' : 'bottom-4';
   const spotifyTrack = player.spotifyPlayback?.isPlaying ? player.spotifyPlayback.track : null;
   const previewTrack = player.currentPreviewTrack;
+  const hasSeekableTrack = Boolean(
+    previewTrack && (player.fullSongVideoId || previewTrack.previewUrl)
+  );
+  const progressMax = Math.max(1, Math.round(player.previewDuration || 1));
+  const progressVal = Math.min(Math.round(player.previewProgress || 0), progressMax);
+  const progressPct = hasSeekableTrack ? Math.min(100, Math.max(0, (progressVal / progressMax) * 100)) : 0;
 
   const isAnyPlaying = Boolean(spotifyTrack || player.previewPlaying || player.isPlaying);
   const displayTitle = spotifyTrack
@@ -73,8 +83,16 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
     : previewTrack
     ? player.playbackLoading
       ? `${previewTrack.artistName} · Loading full song…`
+      : player.needsUserTap && !player.previewPlaying
+      ? `${previewTrack.artistName} · Tap Play to start`
       : `${previewTrack.artistName}${timeText ? ` · ${timeText}` : ''}${
-          player.fullSongVideoId ? ' · Full' : player.previewPlaying ? '' : ' · Paused'
+          player.fullSongVideoId
+            ? ' · Full'
+            : player.playbackMode === 'preview'
+            ? ' · 30s'
+            : player.previewPlaying
+            ? ''
+            : ' · Paused'
         }`
     : player.waitingForGesture && player.autoPlay
     ? 'Tap anywhere to auto-play'
@@ -82,102 +100,196 @@ export function MiniMusicBar({ player, selectionMode, onOpenStudio }: MiniMusicB
     ? `${player.currentTrack.vibe} · Shuffle`
     : 'Paused · Relaxing Studio';
 
+  const barBottomStyle = selectionMode
+    ? undefined
+    : { bottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' };
+
+  const videoBottomStyle = selectionMode
+    ? undefined
+    : { bottom: 'calc(5rem + env(safe-area-inset-bottom, 0px))' };
+
   return (
-    <div
-      style={
-        selectionMode
-          ? undefined
-          : { bottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' }
-      }
-      className={`fixed left-2.5 right-2.5 z-30 flex items-center gap-1.5 rounded-lg border-[1.5px] border-[#23201b] bg-[#f7f3ea]/95 px-2 py-1.5 shadow-[3px_3px_0_rgba(24,23,21,0.28)] backdrop-blur-xs transition-all dark:border-[#eab347]/65 dark:bg-[#17191e]/95 dark:shadow-[0_3px_0_#060709] sm:left-4 sm:right-auto sm:max-w-[calc(100vw-2rem)] sm:gap-2 sm:px-2.5 ${
-        selectionMode ? bottomClass : ''
-      }`}
-      role="region"
-      aria-label="Background music player"
-    >
+    <>
+      {/* Persistent valid-dimension (>= 200x112px) YouTube full-song host so Android/Huawei/macOS/Windows never auto-pause audio */}
       <div
-        ref={player.ytHostRef}
+        style={player.fullSongVideoId ? videoBottomStyle : undefined}
         className={
           player.fullSongVideoId
-            ? 'h-7 w-11 shrink-0 overflow-hidden rounded-sm border border-[#23201b]/40 bg-black sm:h-8 sm:w-14'
+            ? player.videoExpanded
+              ? `fixed left-2.5 z-30 w-[224px] overflow-hidden rounded-lg border-[1.5px] border-[#23201b] bg-[#121317] shadow-[3px_3px_0_rgba(24,23,21,0.3)] dark:border-[#eab347]/70 dark:shadow-[0_4px_0_#060709] sm:left-4 ${
+                  selectionMode ? 'bottom-44 sm:bottom-40' : ''
+                }`
+              : 'pointer-events-none fixed left-2 bottom-20 z-0 h-[112px] w-[200px] opacity-0'
             : 'hidden'
         }
-      />
-
-      <button
-        type="button"
-        onClick={() => {
-          if (spotifyTrack) {
-            void player.controlSpotify('pause');
-          } else if (previewTrack && (player.fullSongVideoId || previewTrack.previewUrl)) {
-            void player.togglePreviewPlay();
-          } else {
-            void player.togglePlay();
-          }
-        }}
-        aria-label={isAnyPlaying ? 'Pause music' : 'Play relaxing music'}
-        className="grid h-8 w-8 shrink-0 place-items-center rounded-md border border-[#181715] bg-[#181715] text-[#f4c96b] transition hover:bg-[#2a2722] dark:border-[#eab347] dark:bg-[#eab347] dark:text-[#141311]"
+        aria-hidden={!player.videoExpanded}
       >
-        {player.playbackLoading && previewTrack ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : isAnyPlaying ? (
-          <Pause className="h-3.5 w-3.5" />
-        ) : (
-          <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
+        {player.fullSongVideoId && player.videoExpanded && (
+          <div className="flex items-center justify-between gap-2 border-b border-[#2c303a] bg-[#1a1d23] px-2 py-1 text-[10px] font-mono text-[#e6e1d6]">
+            <span className="truncate font-semibold text-[#eab347]">
+              Full Song{timeText ? ` · ${timeText}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => player.setVideoExpanded(false)}
+              aria-label="Hide mini video and keep audio playing"
+              title="Audio-only mode"
+              className="rounded-sm p-0.5 text-[#b5afa2] transition hover:bg-[#2a2f3a] hover:text-white"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
         )}
-      </button>
-
-      <button
-        type="button"
-        onClick={() => onOpenStudio(spotifyTrack || previewTrack ? 'spotify' : 'radio')}
-        className="min-w-0 flex-1 text-left sm:flex-initial sm:max-w-[205px]"
-        title="Open Music & Spotify Studio"
-      >
-        <div className="truncate font-display text-xs font-bold leading-tight text-[#181715] dark:text-[#f0ece2]">
-          {displayTitle}
-        </div>
-        <div className="truncate font-mono text-[10px] text-[#575147] dark:text-[#a39d91]">
-          {displaySub}
-        </div>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => {
-          if (spotifyTrack) {
-            void player.controlSpotify('next');
-          } else if (previewTrack && player.previewQueue.length > 1) {
-            player.skipPreview(1);
-          } else {
-            player.nextTrack();
+        <div
+          ref={player.ytHostRef}
+          className={
+            player.fullSongVideoId
+              ? player.videoExpanded
+                ? 'h-[126px] w-[224px] bg-black'
+                : 'h-[112px] w-[200px]'
+              : 'hidden'
           }
-        }}
-        aria-label="Shuffle next track"
-        title="Next / Shuffle"
-        className="shrink-0 rounded-md p-1.5 text-[#454038] transition hover:bg-[#e5ddcc] hover:text-[#181715] dark:text-[#b5afa2] dark:hover:bg-[#262a33] dark:hover:text-[#eab347]"
-      >
-        <Shuffle className="h-3.5 w-3.5" />
-      </button>
+        />
+      </div>
 
-      <button
-        type="button"
-        onClick={() => player.setMuted(!player.muted)}
-        aria-label={player.muted ? 'Unmute music' : 'Mute music'}
-        title={player.muted ? 'Unmute' : 'Mute'}
-        className="inline-flex shrink-0 rounded-md p-1.5 text-[#454038] transition hover:bg-[#e5ddcc] hover:text-[#181715] dark:text-[#b5afa2] dark:hover:bg-[#262a33] dark:hover:text-[#eab347]"
+      <div
+        style={barBottomStyle}
+        className={`fixed left-2.5 right-2.5 z-30 overflow-hidden rounded-lg border-[1.5px] border-[#23201b] bg-[#f7f3ea]/95 shadow-[3px_3px_0_rgba(24,23,21,0.28)] backdrop-blur-xs transition-all dark:border-[#eab347]/65 dark:bg-[#17191e]/95 dark:shadow-[0_3px_0_#060709] sm:left-4 sm:right-auto sm:w-auto sm:min-w-[330px] sm:max-w-[calc(100vw-2rem)] ${
+          selectionMode ? bottomClass : ''
+        }`}
+        role="region"
+        aria-label="Background music player"
       >
-        {player.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-      </button>
+        {/* Interactive full-song progress scrubber along the top edge */}
+        {hasSeekableTrack && (
+          <div className="relative h-1.5 w-full bg-[#dfd7c5] dark:bg-[#262a33]">
+            <div
+              className="pointer-events-none h-full bg-[#8f5b06] transition-[width] duration-300 dark:bg-[#eab347]"
+              style={{ width: `${progressPct}%` }}
+            />
+            <input
+              type="range"
+              min={0}
+              max={progressMax}
+              value={progressVal}
+              onChange={(e) => player.seekPreview(Number(e.target.value))}
+              aria-label="Seek full song position"
+              className="absolute inset-0 h-3 w-full -translate-y-[3px] cursor-pointer opacity-0"
+            />
+          </div>
+        )}
 
-      <button
-        type="button"
-        onClick={() => onOpenStudio('spotify')}
-        className="shrink-0 rounded-md border border-[#8f5b06]/40 bg-[#f2e4c2] px-2 py-1 font-mono text-[10px] font-semibold text-[#5a3700] transition hover:border-[#8f5b06] dark:border-[#eab347]/45 dark:bg-[#272011] dark:text-[#f4c96b]"
-        title="Open Spotify artists, favorites & search"
-      >
-        {player.spotifyConnected ? 'Spotify' : 'Songs'}
-      </button>
-    </div>
+        <div className="flex items-center gap-1 px-2 py-1.5 sm:gap-1.5 sm:px-2.5">
+          {previewTrack && player.previewQueue.length > 1 && (
+            <button
+              type="button"
+              onClick={() => player.skipPreview(-1)}
+              aria-label="Previous song"
+              title="Previous song"
+              className="hidden h-7 w-7 shrink-0 place-items-center rounded-md text-[#454038] transition hover:bg-[#e5ddcc] hover:text-[#181715] dark:text-[#b5afa2] dark:hover:bg-[#262a33] dark:hover:text-[#eab347] min-[380px]:grid"
+            >
+              <SkipBack className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              if (spotifyTrack) {
+                void player.controlSpotify('pause');
+              } else if (previewTrack && (player.fullSongVideoId || previewTrack.previewUrl)) {
+                void player.togglePreviewPlay();
+              } else {
+                void player.togglePlay();
+              }
+            }}
+            aria-label={isAnyPlaying ? 'Pause music' : 'Play music'}
+            className={`grid h-8 w-8 shrink-0 place-items-center rounded-md border border-[#181715] bg-[#181715] text-[#f4c96b] transition hover:bg-[#2a2722] dark:border-[#eab347] dark:bg-[#eab347] dark:text-[#141311] ${
+              player.needsUserTap && !player.previewPlaying ? 'ring-2 ring-[#eab347]' : ''
+            }`}
+          >
+            {player.playbackLoading && previewTrack ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : isAnyPlaying ? (
+              <Pause className="h-3.5 w-3.5" />
+            ) : (
+              <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenStudio(spotifyTrack || previewTrack ? 'spotify' : 'radio')}
+            className="min-w-0 flex-1 text-left sm:flex-initial sm:max-w-[220px]"
+            title="Open Music & Spotify Studio"
+          >
+            <div className="truncate font-display text-xs font-bold leading-tight text-[#181715] dark:text-[#f0ece2]">
+              {displayTitle}
+            </div>
+            <div className="truncate font-mono text-[10px] text-[#575147] dark:text-[#a39d91]">
+              {displaySub}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (spotifyTrack) {
+                void player.controlSpotify('next');
+              } else if (previewTrack && player.previewQueue.length > 1) {
+                player.skipPreview(1);
+              } else {
+                player.nextTrack();
+              }
+            }}
+            aria-label={previewTrack ? 'Next song' : 'Shuffle next track'}
+            title={previewTrack ? 'Next song' : 'Next / Shuffle'}
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[#454038] transition hover:bg-[#e5ddcc] hover:text-[#181715] dark:text-[#b5afa2] dark:hover:bg-[#262a33] dark:hover:text-[#eab347]"
+          >
+            {previewTrack && player.previewQueue.length > 1 ? (
+              <SkipForward className="h-3.5 w-3.5" />
+            ) : (
+              <Shuffle className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          {player.fullSongVideoId && (
+            <button
+              type="button"
+              onClick={() => player.setVideoExpanded((v) => !v)}
+              aria-label={player.videoExpanded ? 'Hide mini video' : 'Show mini video'}
+              title={player.videoExpanded ? 'Hide video (keep audio)' : 'Show mini video'}
+              className={`grid h-7 w-7 shrink-0 place-items-center rounded-md transition ${
+                player.videoExpanded
+                  ? 'bg-[#f2e4c2] text-[#5a3700] dark:bg-[#2b2415] dark:text-[#eab347]'
+                  : 'text-[#454038] hover:bg-[#e5ddcc] dark:text-[#b5afa2] dark:hover:bg-[#262a33]'
+              }`}
+            >
+              <Video className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => player.setMuted(!player.muted)}
+            aria-label={player.muted ? 'Unmute music' : 'Mute music'}
+            title={player.muted ? 'Unmute' : 'Mute'}
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[#454038] transition hover:bg-[#e5ddcc] hover:text-[#181715] dark:text-[#b5afa2] dark:hover:bg-[#262a33] dark:hover:text-[#eab347]"
+          >
+            {player.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenStudio('spotify')}
+            className="shrink-0 rounded-md border border-[#8f5b06]/40 bg-[#f2e4c2] px-2 py-1 font-mono text-[10px] font-semibold text-[#5a3700] transition hover:border-[#8f5b06] dark:border-[#eab347]/45 dark:bg-[#272011] dark:text-[#f4c96b]"
+            title="Open Spotify artists, favorites & search"
+          >
+            {player.spotifyConnected ? 'Spotify' : 'Songs'}
+          </button>
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -276,7 +388,7 @@ function SongListRows({
               </div>
             </button>
 
-            <span className="hidden shrink-0 font-mono text-[10px] text-[#6d665b] dark:text-[#8f897d] sm:inline">
+            <span className="shrink-0 font-mono text-[10px] text-[#6d665b] dark:text-[#8f897d]">
               {formatDurationMs(track.durationMs)}
             </span>
 
@@ -625,10 +737,12 @@ export function MusicStudioModal({
                     : ''}
                   {player.playbackLoading
                     ? ' · Loading full song…'
+                    : player.needsUserTap && !player.previewPlaying
+                    ? ' · Tap Play to start audio'
                     : player.fullSongVideoId
-                    ? ' · Full song playback'
+                    ? ` · Full song (${formatPlaybackSec(player.previewDuration)})`
                     : player.currentPreviewTrack.previewUrl
-                    ? ' · 30s Preview'
+                    ? ' · 30s Preview fallback'
                     : ' · Spotify player'}
                 </div>
                 {(player.fullSongVideoId || player.currentPreviewTrack.previewUrl) && (
@@ -655,7 +769,52 @@ export function MusicStudioModal({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!player.fullSongVideoId && player.playbackMode === 'preview' && (
+                  <button
+                    type="button"
+                    onClick={() => void player.retryFullSong()}
+                    className="rounded-md border border-[#eab347]/50 bg-[#272011] px-2 py-1 font-mono text-[10px] font-semibold text-[#f4c96b] hover:bg-[#332a17]"
+                  >
+                    Retry Full
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => player.setShuffle(!player.shuffle)}
+                  aria-label={player.shuffle ? 'Disable shuffle' : 'Enable shuffle'}
+                  title={player.shuffle ? 'Shuffle ON' : 'Shuffle OFF'}
+                  className={`grid h-8 w-8 place-items-center rounded-md border transition ${
+                    player.shuffle
+                      ? 'border-[#eab347] bg-[#2a2212] text-[#f4c96b]'
+                      : 'border-[#3a3f4a] bg-[#20232a] text-[#b5afa2] hover:border-[#eab347]'
+                  }`}
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={player.cycleRepeatMode}
+                  aria-label={`Repeat mode: ${player.repeatMode}`}
+                  title={
+                    player.repeatMode === 'one'
+                      ? 'Repeat this full song'
+                      : player.repeatMode === 'all'
+                      ? 'Repeat queue'
+                      : 'Repeat OFF'
+                  }
+                  className={`grid h-8 w-8 place-items-center rounded-md border transition ${
+                    player.repeatMode !== 'off'
+                      ? 'border-[#eab347] bg-[#2a2212] text-[#f4c96b]'
+                      : 'border-[#3a3f4a] bg-[#20232a] text-[#b5afa2] hover:border-[#eab347]'
+                  }`}
+                >
+                  {player.repeatMode === 'one' ? (
+                    <Repeat1 className="h-3.5 w-3.5" />
+                  ) : (
+                    <Repeat className="h-3.5 w-3.5" />
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => player.skipPreview(-1)}
@@ -669,7 +828,9 @@ export function MusicStudioModal({
                   onClick={() => void player.togglePreviewPlay()}
                   disabled={!player.fullSongVideoId && !player.currentPreviewTrack.previewUrl}
                   aria-label={player.previewPlaying ? 'Pause song' : 'Play song'}
-                  className="grid h-9 w-9 place-items-center rounded-md bg-[#eab347] text-[#141311] disabled:opacity-45"
+                  className={`grid h-9 w-9 place-items-center rounded-md bg-[#eab347] text-[#141311] disabled:opacity-45 ${
+                    player.needsUserTap && !player.previewPlaying ? 'ring-2 ring-[#f4c96b]' : ''
+                  }`}
                 >
                   {player.playbackLoading ? (
                     <Loader2 className="h-4 w-4 animate-spin" />

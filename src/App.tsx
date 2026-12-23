@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { auth, testConnection } from './firebase';
+import { AnimatedGreeting } from './components/AnimatedGreeting';
 import { MiniMusicBar, MusicStudioModal } from './components/BackgroundMusicPlayer';
 import { CodeStudioView } from './components/CodeStudioView';
 import { FileDropZone } from './components/FileDropZone';
@@ -2740,13 +2741,6 @@ export default function App() {
     ['Settings', 'Settings', <SettingsIcon key="set" className="h-4 w-4" />],
   ];
 
-  const greeting =
-    new Date().getHours() < 12
-      ? 'Good morning'
-      : new Date().getHours() < 18
-      ? 'Good afternoon'
-      : 'Good evening';
-
   const currentDropDestination =
     section === 'Subjects' && openSubject
       ? openSubject
@@ -3118,41 +3112,89 @@ export default function App() {
               </div>
 
               <div className="rounded-md border border-[#23201b]/20 bg-[#efe9da] p-2.5 dark:border-[#2c3038] dark:bg-[#111317]">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void musicPlayer.togglePlay()}
-                    aria-label={musicPlayer.isPlaying ? 'Pause background music' : 'Play background music'}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-md border-[1.5px] border-[#181715] bg-[#eab347] text-[#141311] shadow-[1.5px_1.5px_0_#181715] transition hover:bg-[#f4c96b]"
-                  >
-                    {musicPlayer.isPlaying ? (
-                      <Pause className="h-3.5 w-3.5" />
-                    ) : (
-                      <Play className="ml-0.5 h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-bold text-[#181715] dark:text-[#f0ece2]">
-                      {musicPlayer.currentTrack.title}
+                {(() => {
+                  const activeSpotify = musicPlayer.spotifyPlayback?.isPlaying
+                    ? musicPlayer.spotifyPlayback.track
+                    : null;
+                  const activeSong = musicPlayer.currentPreviewTrack;
+                  const drawerPlaying = Boolean(
+                    activeSpotify || musicPlayer.previewPlaying || musicPlayer.isPlaying
+                  );
+                  const drawerTitle = activeSpotify
+                    ? activeSpotify.name
+                    : activeSong
+                    ? activeSong.name
+                    : musicPlayer.currentTrack.title;
+                  const drawerSub = activeSpotify
+                    ? activeSpotify.artist
+                    : activeSong
+                    ? musicPlayer.playbackLoading
+                      ? `${activeSong.artistName} · Loading full song`
+                      : `${activeSong.artistName} · ${
+                          musicPlayer.fullSongVideoId
+                            ? 'Full song'
+                            : musicPlayer.previewPlaying
+                            ? '30s preview'
+                            : 'Paused'
+                        }`
+                    : musicPlayer.isPlaying
+                    ? 'Playing relaxing radio'
+                    : musicPlayer.waitingForGesture
+                    ? 'Auto-play armed'
+                    : 'Paused';
+                  return (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeSpotify) {
+                            void musicPlayer.controlSpotify('pause');
+                          } else if (
+                            activeSong &&
+                            (musicPlayer.fullSongVideoId || activeSong.previewUrl)
+                          ) {
+                            void musicPlayer.togglePreviewPlay();
+                          } else {
+                            void musicPlayer.togglePlay();
+                          }
+                        }}
+                        aria-label={drawerPlaying ? 'Pause music' : 'Play music'}
+                        className="grid h-8 w-8 shrink-0 place-items-center rounded-md border-[1.5px] border-[#181715] bg-[#eab347] text-[#141311] shadow-[1.5px_1.5px_0_#181715] transition hover:bg-[#f4c96b]"
+                      >
+                        {drawerPlaying ? (
+                          <Pause className="h-3.5 w-3.5" />
+                        ) : (
+                          <Play className="ml-0.5 h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-bold text-[#181715] dark:text-[#f0ece2]">
+                          {drawerTitle}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-[#575147] dark:text-[#a39d91]">
+                          {drawerSub}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeSpotify) {
+                            void musicPlayer.controlSpotify('next');
+                          } else if (activeSong && musicPlayer.previewQueue.length > 1) {
+                            musicPlayer.skipPreview(1);
+                          } else {
+                            musicPlayer.nextTrack();
+                          }
+                        }}
+                        title="Next / Shuffle track"
+                        aria-label="Next / Shuffle track"
+                        className="rounded-md p-1.5 text-[#575147] transition hover:bg-[#e2dac9] hover:text-[#181715] dark:text-[#a39d91] dark:hover:bg-[#23272f] dark:hover:text-[#f0ece2]"
+                      >
+                        <Shuffle className="h-3.5 w-3.5" />
+                      </button>
                     </div>
-                    <div className="truncate font-mono text-[10px] text-[#575147] dark:text-[#a39d91]">
-                      {musicPlayer.isPlaying
-                        ? 'Playing relaxing radio'
-                        : musicPlayer.waitingForGesture
-                        ? 'Auto-play armed'
-                        : 'Paused'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => musicPlayer.nextTrack()}
-                    title="Shuffle next track"
-                    aria-label="Shuffle next track"
-                    className="rounded-md p-1.5 text-[#575147] transition hover:bg-[#e2dac9] hover:text-[#181715] dark:text-[#a39d91] dark:hover:bg-[#23272f] dark:hover:text-[#f0ece2]"
-                  >
-                    <Shuffle className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                  );
+                })()}
 
                 {musicPlayer.spotifyConnected ? (
                   <div className="mt-2 flex items-center gap-1.5 border-t border-[#23201b]/10 pt-2 dark:border-[#2c3038]">
@@ -3235,16 +3277,8 @@ export default function App() {
       <main className={`mx-auto max-w-6xl p-3 sm:p-4 md:p-6 ${selectionMode ? 'pb-32 md:pb-24' : ''}`}>
         {section === 'Dashboard' && (
           <div className="space-y-7 sm:space-y-9">
-            <section className="mx-auto max-w-4xl pt-3 text-center sm:pt-5 md:pt-9">
-              <p className="font-mono text-xs font-medium text-[#8f5b06] dark:text-[#eab347]">
-                Studyspace · File Code Manager
-              </p>
-              <h1 className="mt-3 font-display text-2xl font-extrabold tracking-tight text-[#181715] dark:text-[#f2eee4] sm:text-4xl md:text-5xl">
-                {greeting}, <span className="text-[#8f5b06] dark:text-[#eab347]">{workspace.user.first_name || 'Student'}</span>
-              </h1>
-              <p className="mx-auto mt-2.5 max-w-xl text-sm text-[#575147] dark:text-[#a39d91]">
-                Coursework files, web previews, and code studio.
-              </p>
+            <div>
+              <AnimatedGreeting firstName={workspace.user.first_name} />
 
               <div className="mt-7 flex flex-wrap justify-center gap-3">
                 <button
@@ -3272,7 +3306,7 @@ export default function App() {
                   <span>Code Studio</span>
                 </button>
               </div>
-            </section>
+            </div>
 
             <FileDropZone
               destination="Personal workspace"
